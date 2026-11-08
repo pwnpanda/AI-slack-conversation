@@ -9,6 +9,8 @@
 # confirming the session is actually up via list-sessions.
 set -euo pipefail
 
+export PATH="${HOME}/bin:${PATH}"
+
 SESSION="ai"
 
 if zellij attach --create-background "$SESSION" 2>/dev/null; then

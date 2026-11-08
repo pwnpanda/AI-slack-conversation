@@ -51,10 +51,11 @@ class Config:
     # Element shows them as the user's own messages.
     matrix_user_user_id: str | None = None
     matrix_user_access_token: str | None = None
-    # /new <name> spawns a CC pane in this zellij session and types "/rn <name>"
-    # into it after a short delay. Override via env when zellij session differs.
+    # New-session commands spawn agent panes here and type their portable rename
+    # prompts after a short delay. Override via env when the host setup differs.
     new_pane_zellij_session: str = "ai"
     new_pane_command: tuple[str, ...] = ("claude", "--dangerously-skip-permissions")
+    new_codex_pane_command: tuple[str, ...] = ("codex",)
     new_pane_delay_seconds: float = 5.0
 
     def room_for_agent(self, agent: str) -> str:
@@ -99,10 +100,10 @@ def _agent_rooms() -> dict[str, str]:
     return rooms
 
 
-def _new_pane_command() -> tuple[str, ...]:
-    raw = os.environ.get("SLACKBOT_NEW_PANE_COMMAND")
+def _pane_command(env_name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.environ.get(env_name)
     if not raw:
-        return ("claude", "--dangerously-skip-permissions")
+        return default
     return tuple(shlex.split(raw))
 
 
@@ -119,7 +120,10 @@ def load_config() -> Config:
         log_level=os.environ.get("LOG_LEVEL", "INFO"),
         local_llm=_local_llm_config(),
         new_pane_zellij_session=os.environ.get("SLACKBOT_NEW_PANE_ZELLIJ_SESSION", "ai"),
-        new_pane_command=_new_pane_command(),
+        new_pane_command=_pane_command(
+            "SLACKBOT_NEW_PANE_COMMAND", ("claude", "--dangerously-skip-permissions")
+        ),
+        new_codex_pane_command=_pane_command("SLACKBOT_NEW_CODEX_PANE_COMMAND", ("codex",)),
         new_pane_delay_seconds=float(os.environ.get("SLACKBOT_NEW_PANE_DELAY_SECONDS", "5")),
         matrix_user_user_id=os.environ.get("MATRIX_USER_USER_ID") or None,
         matrix_user_access_token=os.environ.get("MATRIX_USER_ACCESS_TOKEN") or None,

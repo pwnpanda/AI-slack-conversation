@@ -56,6 +56,7 @@ def _handler(reg, matrix, actuator=None, local_chat=None):
         actuator=actuator or _FakeActuator(),
         zellij_session="main",
         new_pane_command=("claude", "--dangerously-skip-permissions"),
+        new_codex_pane_command=("codex",),
         new_pane_delay_seconds=0.01,
         local_chat=local_chat,
     )
@@ -79,6 +80,79 @@ async def test_new_spawns_pane_and_types_rn_when_name_free(tmp_db_path: str) -> 
     emojis = [r[1] for r in matrix.reactions if r[0] == "$MSG1:server"]
     assert "hourglass_flowing_sand" in emojis
     assert "white_check_mark" in emojis
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_codex_spawns_pane_and_types_rn_when_name_free(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, matrix, actuator)
+
+    handled = await cmd.maybe_handle(
+        room_id="!codex:server", text="/newCodex audit", msg_ts="$CODEX1:server"
+    )
+
+    assert handled is True
+    assert actuator.spawns == [
+        {
+            "session": "main",
+            "command_argv": ("codex",),
+            "initial_text": "rn audit",
+            "delay_seconds": 0.01,
+        }
+    ]
+    assert ("$CODEX1:server", "hourglass_flowing_sand", "!codex:server") in matrix.reactions
+    assert ("$CODEX1:server", "white_check_mark", "!codex:server") in matrix.reactions
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_codex_refuses_when_name_already_in_use(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("existing", "/x", "main", "1", matrix_room_id="!codex:server")
+    reg.claim_name("existing", "audit")
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, matrix, actuator)
+
+    handled = await cmd.maybe_handle("!codex:server", "/newCodex audit", "$CODEX2:server")
+
+    assert handled is True
+    assert actuator.spawns == []
+    assert any("already in use" in body for _, body, _ in matrix.in_thread)
+    assert ("$CODEX2:server", "x", "!codex:server") in matrix.reactions
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_codex_spawn_failure_is_reported(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator(raise_on_spawn=RuntimeError("zellij ai not running"))
+    cmd = _handler(reg, matrix, actuator)
+
+    await cmd.maybe_handle("!codex:server", "/newCodex audit", "$CODEX3:server")
+
+    assert any("Failed to spawn new Codex pane" in body for _, body, _ in matrix.in_thread)
+    assert not any(emoji == "white_check_mark" for _, emoji, _ in matrix.reactions)
+    reg.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["/newCodex", "/newCodexx audit", "/newcodex audit"])
+async def test_new_codex_rejects_malformed_commands(tmp_db_path: str, text: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, _FakeMatrix(), actuator)
+
+    assert await cmd.maybe_handle("!codex:server", text, "$CODEX4:server") is False
+    assert actuator.spawns == []
     reg.close()
 
 
@@ -197,7 +271,7 @@ async def test_help_replies_with_command_list(tmp_db_path: str, text: str) -> No
     assert len(matrix.in_thread) == 1
     root, body, room = matrix.in_thread[0]
     assert (root, room) == ("$H:server", "!x:server")
-    for command in ("/new", "/resume", "/local", "/del", "/help", "/?", "🗑️"):
+    for command in ("/new", "/newCodex", "/resume", "/local", "/del", "/help", "/?", "🗑️"):
         assert command in body
     assert actuator.spawns == []
     reg.close()

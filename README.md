@@ -66,6 +66,8 @@ MATRIX_ROOM_ID_CODEX=!codex:chat.robinlunde.com
 MATRIX_ROOM_ID_GEMINI=!gemini:chat.robinlunde.com
 SLACKBOT_PORT=8787
 LOG_LEVEL=INFO
+# Optional: override the Codex executable resolved inside the `ai` Zellij session.
+# SLACKBOT_NEW_CODEX_PANE_COMMAND=/path/to/codex
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
@@ -127,6 +129,11 @@ scripts/install-local-model-service.sh \
 ```
 
 ## Usage
+
+Send `/newCodex my-session` as a top-level Matrix message to open a new Codex pane in the
+dedicated `ai` Zellij session. The bot types `rn my-session` after Codex starts, so the existing
+hook names the conversation without sending the control prompt to the model. Use `/new my-session`
+for Claude, and send `/help` or `/?` to list all commands.
 
 1. Start your agent inside a Zellij pane
 2. Claude: run `/rn my-session`; Codex/Gemini: the thread appears automatically
@@ -251,19 +258,25 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Reply routing: thread reply → `zellij action write-chars` into the originating pane
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
+- `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
   Matrix message edits
 - Local Qwen3.5-4B chat through llama.cpp's authenticated localhost API
 - Thirty-minute idle warning with a three-minute `DO NOT CLEAR CACHE` veto window; model/KV cache
   unloading never deletes conversation history
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
-- **Dedicated `ai` zellij session for agent panes.** `/new` spawns into the
+- **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`
   session must be running — install `systemd/zellij-ai.service`
   (`systemctl --user enable --now zellij-ai`) for the always-on path, or
   run `zellij --session ai` in any pane once and press Ctrl+q to detach.
-  If `ai` is down when `/new` fires, the bot posts a clear error pointing
-  at the bootstrap command. Configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`.
+  The bootstrap prepends `$HOME/bin` to `PATH`, so host wrappers such as
+  `$HOME/bin/codex` supply the model and permission policy. Override the Codex
+  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND`. If `ai` is down when a new-pane
+  command fires, the bot posts a clear error pointing at the bootstrap command.
+  The session name is configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`.
+  Existing `ai` sessions retain their original environment; after installing an
+  updated bootstrap, recreate the session when no agent panes are active.
 - Idempotent hook installer
 
 ## Planned features
@@ -329,6 +342,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `ai-chatbot-codex` | Added `/newCodex` for named Codex panes and exposed `$HOME/bin` to the dedicated `ai` Zellij session. | 2026-11-08 |
 | `ai-chatbot` | Added per-host Matrix rooms (hostname-named, auto-provisioned, all providers) with `Provider: topic · cwd` labels, and thread deletion via 🗑️ reaction or `/del` (redacts root + all descendants, clears the registry binding). Froze `main` as a stale baseline; `ai-zellij-session` is the living branch. | 2026-09-05 |
 | `matrix-thread-replies` | Fixed direct prompt/response hook fallback so Codex assistant replies mirror into the bound Matrix thread when transcript tailing is unavailable. | 2026-06-08 |
 | `obsidian-publish-rule` | Added a global `ExitPlanMode` hook that publishes plans to Obsidian `for_evaluation/<project>/` for mobile review, plus `reconcile_plans.py` for manual copy-back, and a CLAUDE.md rule. Source lives in `homelabs/Obsidian/plan-review/`, symlinked into `~/.claude/hooks/`. | 2026-05-30 |

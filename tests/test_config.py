@@ -44,7 +44,12 @@ def test_load_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "x")
     monkeypatch.setenv("MATRIX_DEVICE_ID", "x")
     monkeypatch.setenv("MATRIX_ROOM_ID", "!default:matrix.example.com")
-    for var in ("SLACKBOT_PORT", "LOG_LEVEL", "SLACKBOT_DB_PATH"):
+    for var in (
+        "SLACKBOT_PORT",
+        "LOG_LEVEL",
+        "SLACKBOT_DB_PATH",
+        "SLACKBOT_NEW_CODEX_PANE_COMMAND",
+    ):
         monkeypatch.delenv(var, raising=False)
     cfg = load_config()
     assert cfg.port == 8787
@@ -54,6 +59,17 @@ def test_load_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.local_llm.idle_warning_seconds == 1800
     assert cfg.local_llm.idle_grace_seconds == 180
     assert cfg.local_llm.web_proxy_port == 9321
+    assert cfg.new_codex_pane_command == ("codex",)
+
+
+def test_load_config_overrides_codex_pane_command(
+    env_full: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SLACKBOT_NEW_CODEX_PANE_COMMAND", "/opt/bin/codex --profile matrix")
+
+    cfg = load_config()
+
+    assert cfg.new_codex_pane_command == ("/opt/bin/codex", "--profile", "matrix")
 
 
 def test_load_config_enables_local_model(env_full: None, monkeypatch: pytest.MonkeyPatch) -> None:

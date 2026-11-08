@@ -1,6 +1,7 @@
 """Matrix-side slash-style commands typed as top-level room messages.
 
 `/new <name>` — spawn a fresh CC pane in zellij, type `/rn <name>` into it.
+`/newCodex <name>` — spawn a fresh Codex pane in zellij, type `rn <name>` into it.
 `/resume <name>` — spawn a CC pane resuming the named session (`claude --resume <name>`).
 `/help` or `/?` — list every command the bot understands (also works inside a thread).
 """
@@ -16,6 +17,7 @@ from slackbot.registry import Registry
 log = logging.getLogger(__name__)
 
 _NEW_PATTERN = re.compile(r"^/new\s+(\S+)\s*$")
+_NEW_CODEX_PATTERN = re.compile(r"^/newCodex\s+(\S+)\s*$")
 _RESUME_PATTERN = re.compile(r"^/resume\s+(\S+)\s*$")
 _LOCAL_PATTERN = re.compile(r"^/local(?:\s+(.+))?$", re.DOTALL)
 _HELP_COMMANDS = ("/help", "/?")
@@ -24,6 +26,7 @@ HELP_TEXT = """**Commands**
 
 _Top-level message in the room:_
 - `/new <name>` — open a new Claude pane in the `ai` zellij session, named `<name>`
+- `/newCodex <name>` — open a new Codex pane in the `ai` zellij session, named `<name>`
 - `/resume <name>` — open a pane resuming the named Claude session
 - `/local <prompt>` — start a streamed conversation with the local model
 - `/help` or `/?` — show this list
@@ -76,6 +79,7 @@ class MatrixCommandHandler:
         *,
         zellij_session: str,
         new_pane_command: tuple[str, ...],
+        new_codex_pane_command: tuple[str, ...],
         new_pane_delay_seconds: float,
         local_chat: _LocalChatProto | None = None,
     ) -> None:
@@ -84,6 +88,7 @@ class MatrixCommandHandler:
         self._actuator = actuator
         self._zellij_session = zellij_session
         self._new_pane_command = new_pane_command
+        self._new_codex_pane_command = new_codex_pane_command
         self._new_pane_delay_seconds = new_pane_delay_seconds
         self._local_chat = local_chat
 
@@ -97,9 +102,29 @@ class MatrixCommandHandler:
         if m:
             await self._handle_local(room_id, msg_ts, m.group(1))
             return True
+        m = _NEW_CODEX_PATTERN.match(stripped)
+        if m:
+            name = m.group(1)
+            await self._handle_new(
+                room_id=room_id,
+                name=name,
+                msg_ts=msg_ts,
+                command_argv=self._new_codex_pane_command,
+                initial_text=f"rn {name}",
+                command_name="new Codex",
+            )
+            return True
         m = _NEW_PATTERN.match(stripped)
         if m:
-            await self._handle_new(room_id=room_id, name=m.group(1), msg_ts=msg_ts)
+            name = m.group(1)
+            await self._handle_new(
+                room_id=room_id,
+                name=name,
+                msg_ts=msg_ts,
+                command_argv=self._new_pane_command,
+                initial_text=f"/rn {name}",
+                command_name="new",
+            )
             return True
         m = _RESUME_PATTERN.match(stripped)
         if m:
@@ -124,7 +149,16 @@ class MatrixCommandHandler:
             return
         self._local_chat.start_background(room_id, msg_ts, prompt.strip())
 
-    async def _handle_new(self, room_id: str, name: str, msg_ts: str) -> None:
+    async def _handle_new(
+        self,
+        room_id: str,
+        name: str,
+        msg_ts: str,
+        *,
+        command_argv: tuple[str, ...],
+        initial_text: str,
+        command_name: str,
+    ) -> None:
         existing = self._reg.get_session_by_name(name, room_id=room_id)
         if existing is not None:
             await self._matrix.react(msg_ts, "x", room_id=room_id)
@@ -140,15 +174,15 @@ class MatrixCommandHandler:
         try:
             await self._actuator.spawn_pane_with_command(
                 session=self._zellij_session,
-                command_argv=self._new_pane_command,
-                initial_text=f"/rn {name}",
+                command_argv=command_argv,
+                initial_text=initial_text,
                 delay_seconds=self._new_pane_delay_seconds,
             )
         except Exception as exc:
-            log.exception("spawn_pane_with_command failed for /new %s", name)
+            log.exception("spawn_pane_with_command failed for %s %s", command_name, name)
             await self._matrix.post_in_thread(
                 msg_ts,
-                f"❌ Failed to spawn new pane: {exc}",
+                f"❌ Failed to spawn {command_name} pane: {exc}",
                 room_id=room_id,
             )
             return
