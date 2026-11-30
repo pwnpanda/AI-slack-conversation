@@ -35,7 +35,7 @@ exit {exit_code}
 
 
 @pytest.mark.asyncio
-async def test_deliver_calls_focus_then_write_then_enter(
+async def test_deliver_targets_both_writes_to_the_requested_pane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -48,10 +48,10 @@ async def test_deliver_calls_focus_then_write_then_enter(
     await act.deliver(session="main", pane_id="0", text="hello world")
 
     calls = log_file.read_text().splitlines()
-    assert len(calls) == 3
-    assert "--session main action focus-pane-id 0" in calls[0]
-    assert "--session main action write-chars hello world" in calls[1]
-    assert "--session main action write 13" in calls[2]
+    assert calls == [
+        "--session main action write-chars --pane-id 0 hello world",
+        "--session main action write --pane-id 0 13",
+    ]
 
 
 @pytest.mark.asyncio
@@ -66,33 +66,6 @@ async def test_deliver_raises_on_nonzero_exit(
     act = ZellijActuator()
     with pytest.raises(ZellijError):
         await act.deliver(session="main", pane_id="0", text="hi")
-
-
-@pytest.mark.asyncio
-async def test_deliver_tolerates_already_focused_on_focus_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    log_file = tmp_path / "calls.log"
-    script = bin_dir / "zellij"
-    script.write_text(
-        f"""#!/usr/bin/env bash
-echo "$@" >> {log_file}
-if [[ "$*" == *"focus-pane-id"* ]]; then
-  echo "Pane Terminal(0) is already focused" >&2
-  exit 2
-fi
-exit 0
-"""
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-
-    act = ZellijActuator()
-    await act.deliver(session="main", pane_id="0", text="hi")
-    calls = log_file.read_text().splitlines()
-    assert len(calls) == 3  # focus tolerated, then write-chars + Enter
 
 
 @pytest.mark.asyncio
@@ -126,19 +99,33 @@ exit 0
     )
 
     lines = log_file.read_text().splitlines()
-    assert len(lines) == 6
-    # The three calls for whichever delivery ran first should be contiguous,
-    # i.e. the lock keeps the sequence atomic. Find which pane went first.
-    first_pane = "A" if "focus-pane-id A" in lines[0] else "B"
+    assert len(lines) == 4
+    first_pane = "A" if "--pane-id A" in lines[0] else "B"
     other_pane = "B" if first_pane == "A" else "A"
     first_text = "AAA" if first_pane == "A" else "BBB"
     other_text = "BBB" if first_pane == "A" else "AAA"
-    assert f"focus-pane-id {first_pane}" in lines[0]
-    assert f"write-chars {first_text}" in lines[1]
-    assert "write 13" in lines[2]
-    assert f"focus-pane-id {other_pane}" in lines[3]
-    assert f"write-chars {other_text}" in lines[4]
-    assert "write 13" in lines[5]
+    assert f"write-chars --pane-id {first_pane} {first_text}" in lines[0]
+    assert f"write --pane-id {first_pane} 13" in lines[1]
+    assert f"write-chars --pane-id {other_pane} {other_text}" in lines[2]
+    assert f"write --pane-id {other_pane} 13" in lines[3]
+
+
+@pytest.mark.asyncio
+async def test_deliver_keys_targets_the_requested_pane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "calls.log"
+    _make_fake_zellij(bin_dir, log_file=log_file)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    act = ZellijActuator()
+    await act.deliver_keys(session="main", pane_id="7", keys=["Down", "Enter"])
+
+    assert log_file.read_text().splitlines() == [
+        "--session main action send-keys --pane-id 7 Down Enter"
+    ]
 
 
 @pytest.mark.asyncio

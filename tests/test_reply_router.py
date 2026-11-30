@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from slackbot.codex_route import CodexRoute
 from slackbot.registry import Registry
 from slackbot.reply_router import ReplyRouter
 from slackbot.supervisor import Supervisor
@@ -78,6 +79,78 @@ async def test_reply_for_unknown_thread_ignored(reg: Registry) -> None:
     )
     assert matrix.thread_posts == []
     assert matrix.reacts == []
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_reply_refreshes_route_from_tui_process(reg: Registry) -> None:
+    reg.upsert_session(
+        "s1",
+        "/x",
+        "main",
+        "3",
+        agent="codex",
+        matrix_room_id="!codex:server",
+        cc_pid=100,
+        transcript_path="/x/rollout.jsonl",
+    )
+    reg.set_name("s1", "p")
+    reg.set_matrix_thread_root("s1", "$TOP1:server")
+    matrix = FakeMatrix()
+    sup = Supervisor(reg=reg, matrix=matrix, actuator=_NoopActuator())
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    router = ReplyRouter(
+        reg=reg,
+        supervisor=sup,
+        matrix=matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: route,
+    )
+
+    await router.on_reply(
+        room_id="!codex:server",
+        thread_root="$TOP1:server",
+        text="do X",
+        msg_ts="$MSG1:server",
+    )
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == ("main", "11", 200)
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_reply_clears_ambiguous_route(reg: Registry) -> None:
+    reg.upsert_session(
+        "s1",
+        "/x",
+        "main",
+        "3",
+        agent="codex",
+        matrix_room_id="!codex:server",
+        cc_pid=100,
+    )
+    reg.set_name("s1", "p")
+    reg.set_matrix_thread_root("s1", "$TOP1:server")
+    matrix = FakeMatrix()
+    sup = Supervisor(reg=reg, matrix=matrix, actuator=_NoopActuator())
+    router = ReplyRouter(
+        reg=reg,
+        supervisor=sup,
+        matrix=matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: None,
+    )
+
+    await router.on_reply(
+        room_id="!codex:server",
+        thread_root="$TOP1:server",
+        text="do X",
+        msg_ts="$MSG1:server",
+    )
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == (None, None, None)
     await sup.shutdown()
 
 

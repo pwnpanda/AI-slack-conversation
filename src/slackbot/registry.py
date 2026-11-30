@@ -620,6 +620,14 @@ class Registry:
             params,
         )
 
+    def clear_runtime_route(self, cc_session_id: str) -> None:
+        """Remove a route that cannot be tied to a live terminal process."""
+        self._c().execute(
+            "UPDATE sessions SET zellij_session = NULL, zellij_pane_id = NULL, cc_pid = NULL "
+            "WHERE cc_session_id = ?",
+            (cc_session_id,),
+        )
+
 
 def _row_to_session(row: sqlite3.Row) -> Session:
     return Session(

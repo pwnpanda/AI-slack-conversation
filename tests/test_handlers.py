@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from slackbot.codex_route import CodexRoute
 from slackbot.handlers import EventHandlers
 from slackbot.registry import Registry
 from slackbot.supervisor import Supervisor
@@ -107,6 +108,46 @@ async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> Non
     assert sess.name is not None
     assert sess.name.startswith("codex-")
     assert len(matrix.top_level_posts) == 1
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_start_uses_resolved_tui_route(reg: Registry, sup: Supervisor) -> None:
+    matrix = FakeMatrixIO()
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
+
+    await h.handle(_start(agent="codex", pane="3") | {"cc_pid": 100})
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == ("main", "11", 200)
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_codex_route_clears_shared_daemon_route(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    reg.upsert_session("s1", "/x", "main", "3", agent="codex", cc_pid=100)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+
+    await h.handle(
+        {
+            "kind": "prompt",
+            "session_id": "s1",
+            "agent": "codex",
+            "text": "hello",
+            "zellij_session": "main",
+            "zellij_pane_id": "3",
+            "cc_pid": 100,
+        }
+    )
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == (None, None, None)
     await sup.shutdown()
 
 

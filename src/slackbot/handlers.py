@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import PurePath
 from typing import Any
 
+from slackbot.codex_route import CodexRouteResolver, resolve_codex_route
 from slackbot.events import top_level_text
 from slackbot.process_liveness import session_is_alive
 from slackbot.registry import Registry
@@ -19,10 +20,18 @@ log = logging.getLogger(__name__)
 
 
 class EventHandlers:
-    def __init__(self, reg: Registry, supervisor: Supervisor, matrix) -> None:
+    def __init__(
+        self,
+        reg: Registry,
+        supervisor: Supervisor,
+        matrix,
+        *,
+        codex_route_resolver: CodexRouteResolver = resolve_codex_route,
+    ) -> None:
         self._reg = reg
         self._sup = supervisor
         self._matrix = matrix
+        self._codex_route_resolver = codex_route_resolver
         # Strong refs to in-flight background edit tasks so asyncio doesn't
         # garbage-collect them mid-await (RUF006).
         self._inflight_edits: set[asyncio.Task] = set()
@@ -33,12 +42,35 @@ class EventHandlers:
         if not sid:
             log.warning("event missing session_id: %r", event)
             return
+        event = self._route_codex_event(event)
         method = getattr(self, f"_on_{kind}", None)
         if method is None:
             log.warning("no handler for kind=%s", kind)
             return
         await method(event)
         await self._sup.touch(sid)
+
+    def _route_codex_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        sid = str(event["session_id"])
+        sess = self._reg.get_session(sid)
+        agent = _agent(event.get("agent") or (sess.agent if sess else None))
+        if agent != "codex":
+            return event
+        cwd = str(event.get("cwd") or (sess.cwd if sess else ""))
+        transcript_path = event.get("transcript_path") or (sess.transcript_path if sess else None)
+        route = self._codex_route_resolver(sid, cwd, transcript_path)
+        routed = dict(event)
+        if route is None:
+            routed["zellij_session"] = None
+            routed["zellij_pane_id"] = None
+            routed["cc_pid"] = None
+            routed["_codex_route_unresolved"] = True
+            log.warning("no unique Codex TUI route for session %s", sid)
+            return routed
+        routed["zellij_session"] = route.zellij_session
+        routed["zellij_pane_id"] = route.zellij_pane_id
+        routed["cc_pid"] = route.pid
+        return routed
 
     async def _on_start(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]
@@ -239,11 +271,21 @@ class EventHandlers:
         if new_transcript and not sess.transcript_path:
             self._reg.set_transcript_path(sid, new_transcript)
             sess = self._reg.get_session(sid) or sess
-        cc_pid = _int_or_none(ev.get("cc_pid"))
+        unresolved_codex_route = bool(ev.get("_codex_route_unresolved"))
+        if unresolved_codex_route:
+            self._reg.clear_runtime_route(sid)
+            sess = self._reg.get_session(sid) or sess
+        cc_pid = None if unresolved_codex_route else _int_or_none(ev.get("cc_pid"))
+        zellij_session = (
+            None if unresolved_codex_route else (ev.get("zellij_session") or sess.zellij_session)
+        )
+        zellij_pane_id = (
+            None if unresolved_codex_route else (ev.get("zellij_pane_id") or sess.zellij_pane_id)
+        )
         self._reg.refresh_liveness(
             sid,
-            ev.get("zellij_session") or sess.zellij_session,
-            ev.get("zellij_pane_id") or sess.zellij_pane_id,
+            zellij_session,
+            zellij_pane_id,
             cc_pid,
         )
         # Back-fill cwd when a later hook supplies a real value. Top-level
