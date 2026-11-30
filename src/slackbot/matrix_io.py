@@ -7,6 +7,7 @@ mirror what the rest of the daemon expects so the call sites stay flat.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -94,6 +95,7 @@ class MatrixIO:
         self._agent_rooms = agent_rooms or {}
         self._user_client = user_client
         self._on_self_post = on_self_post
+        self._send_lock = asyncio.Lock()
 
     def has_user_client(self) -> bool:
         return self._user_client is not None
@@ -113,14 +115,29 @@ class MatrixIO:
         if as_user and self._on_self_post is not None:
             self._on_self_post(event_id)
 
+    async def _send(
+        self,
+        client: Any,
+        room_id: str,
+        message_type: str,
+        content: dict[str, Any],
+    ) -> Any:
+        async with self._send_lock:
+            return await client.room_send(
+                room_id=room_id,
+                message_type=message_type,
+                content=content,
+            )
+
     async def post_top_level(
         self, text: str, room_id: str | None = None, as_user: bool = False
     ) -> str:
         target = self._room_or_default(room_id)
-        resp = await self._client_for(as_user).room_send(
-            room_id=target,
-            message_type="m.room.message",
-            content=_text_content(text),
+        resp = await self._send(
+            self._client_for(as_user),
+            target,
+            "m.room.message",
+            _text_content(text),
         )
         self._record_self_post(str(resp.event_id), as_user)
         return str(resp.event_id)
@@ -153,10 +170,11 @@ class MatrixIO:
                 }
             },
         )
-        resp = await self._client_for(as_user).room_send(
-            room_id=target,
-            message_type="m.room.message",
-            content=content,
+        resp = await self._send(
+            self._client_for(as_user),
+            target,
+            "m.room.message",
+            content,
         )
         self._record_self_post(str(resp.event_id), as_user)
         return str(resp.event_id)
@@ -184,11 +202,7 @@ class MatrixIO:
             },
             "m.relates_to": {"rel_type": "m.replace", "event_id": ts},
         }
-        await self._client.room_send(
-            room_id=target,
-            message_type="m.room.message",
-            content=content,
-        )
+        await self._send(self._client, target, "m.room.message", content)
 
     async def react(self, ts: str, emoji: str, room_id: str | None = None) -> None:
         """Post an m.reaction annotation on event ts.
@@ -205,11 +219,7 @@ class MatrixIO:
             }
         }
         try:
-            await self._client.room_send(
-                room_id=target,
-                message_type="m.reaction",
-                content=content,
-            )
+            await self._send(self._client, target, "m.reaction", content)
         except Exception as exc:
             log.warning("reaction %s on %s failed (non-fatal): %s", emoji, ts, exc)
 
@@ -220,7 +230,8 @@ class MatrixIO:
         nio reports failures (rate limits, missing power) as a returned error
         object rather than an exception; raise so callers see them.
         """
-        resp = await self._client.room_redact(room_id, event_id, reason=reason)
+        async with self._send_lock:
+            resp = await self._client.room_redact(room_id, event_id, reason=reason)
         if isinstance(resp, ErrorResponse):
             raise RuntimeError(f"redact {event_id} in {room_id} failed: {resp}")
 

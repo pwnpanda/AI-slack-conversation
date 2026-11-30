@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, field
 
 import nio
@@ -20,6 +21,38 @@ class FakeMatrixClient:
     async def room_send(self, room_id, message_type, content, **kwargs):
         self.sent.append({"room_id": room_id, "message_type": message_type, "content": content})
         return FakeRoomSendResponse(event_id=self.next_event_id)
+
+
+@dataclass
+class BlockingMatrixClient:
+    first_started: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    active_calls: int = 0
+    max_active_calls: int = 0
+
+    async def room_send(self, room_id, message_type, content, **kwargs):
+        self.active_calls += 1
+        self.max_active_calls = max(self.max_active_calls, self.active_calls)
+        self.first_started.set()
+        await self.release.wait()
+        self.active_calls -= 1
+        return FakeRoomSendResponse()
+
+
+@pytest.mark.asyncio
+async def test_matrix_writes_are_serialized() -> None:
+    fake = BlockingMatrixClient()
+    io = MatrixIO(fake, room_id="!default:server")
+    first = asyncio.create_task(io.post_top_level("first"))
+    await fake.first_started.wait()
+    second = asyncio.create_task(io.post_top_level("second"))
+    await asyncio.sleep(0)
+
+    assert fake.max_active_calls == 1
+
+    fake.release.set()
+    await asyncio.gather(first, second)
+    assert fake.max_active_calls == 1
 
 
 @pytest.mark.asyncio
