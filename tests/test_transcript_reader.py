@@ -309,6 +309,48 @@ def test_reader_emits_codex_user_and_assistant_messages(tmp_path: Path) -> None:
     reader.close()
 
 
+def test_reader_ignores_codex_hook_prompts(tmp_path: Path) -> None:
+    p = tmp_path / "rollout.jsonl"
+    p.write_text("")
+    reader = TranscriptReader(p)
+    reader.open()
+    _append(
+        p,
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "hook1",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": (
+                            '<hook_prompt hook_run_id="stop:7:/hooks.json">'
+                            "Rewrite the response."
+                            "</hook_prompt>"
+                        ),
+                    }
+                ],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "u1",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "visible prompt"}],
+            },
+        },
+    )
+
+    assert list(reader.drain()) == [
+        {"kind": "prompt", "uuid": "u1", "parentUuid": None, "text": "visible prompt"}
+    ]
+    reader.close()
+
+
 def test_reader_ignores_codex_event_message_duplicate(tmp_path: Path) -> None:
     p = tmp_path / "rollout.jsonl"
     p.write_text("")

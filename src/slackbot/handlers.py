@@ -127,7 +127,7 @@ class EventHandlers:
             )
             return
 
-        if _auto_registers(agent):
+        if _auto_registers(agent) and not ev.get("_codex_route_unresolved"):
             await self._on_name(
                 {
                     "kind": "name",

@@ -22,6 +22,7 @@ _RELATIONS_PAGE_SIZE = 100
 # thread_event_ids), so pages ~= thread size; this caps a runaway listing.
 _RELATIONS_MAX_PAGES = 5000
 _RELATIONS_REQUEST_TIMEOUT_SECONDS = 30
+_BRIDGED_USER_POST_KEY = "com.robinlunde.claude_slack_bot.self_post"
 
 
 def _render_html(body: str) -> str:
@@ -50,6 +51,11 @@ def _text_content(body: str, extra: dict[str, Any] | None = None) -> dict[str, A
     return content
 
 
+def is_bridged_user_post(content: dict[str, Any]) -> bool:
+    """Return whether the bridge posted this event through the user account."""
+    return content.get(_BRIDGED_USER_POST_KEY) is True
+
+
 # Slack emoji-name -> Matrix Unicode glyph. Element X renders these natively.
 _EMOJI_MAP: dict[str, str] = {
     "white_check_mark": "✅",
@@ -76,10 +82,9 @@ class MatrixIO:
     Optionally holds a SECOND client logged in as the human user, used
     for 👤-mirroring CC-typed prompts so Element shows them under the
     user's own avatar/displayname instead of the bot's. When the user
-    client posts, the resulting event_id is reported via on_self_post
-    so the daemon's on_room_message dedupe set can ignore the echo
-    delivered back through sync (otherwise the bot would route its own
-    post to the actuator and the typed text would loop into the pane).
+    client posts, the content carries a private marker that the bot ignores.
+    The resulting event_id is also reported through on_self_post as a second
+    deduplication layer.
     """
 
     def __init__(
@@ -111,9 +116,12 @@ class MatrixIO:
             return self._user_client
         return self._client
 
-    def _record_self_post(self, event_id: str, as_user: bool) -> None:
-        if as_user and self._on_self_post is not None:
+    def _record_self_post(self, event_id: str, posted_as_user: bool) -> None:
+        if posted_as_user and self._on_self_post is not None:
             self._on_self_post(event_id)
+
+    def _posts_as_user(self, as_user: bool) -> bool:
+        return as_user and self._user_client is not None
 
     async def _send(
         self,
@@ -133,13 +141,15 @@ class MatrixIO:
         self, text: str, room_id: str | None = None, as_user: bool = False
     ) -> str:
         target = self._room_or_default(room_id)
+        posted_as_user = self._posts_as_user(as_user)
+        extra = {_BRIDGED_USER_POST_KEY: True} if posted_as_user else None
         resp = await self._send(
             self._client_for(as_user),
             target,
             "m.room.message",
-            _text_content(text),
+            _text_content(text, extra=extra),
         )
-        self._record_self_post(str(resp.event_id), as_user)
+        self._record_self_post(str(resp.event_id), posted_as_user)
         return str(resp.event_id)
 
     async def post_in_thread(
@@ -159,16 +169,20 @@ class MatrixIO:
         human's account instead of the bot's.
         """
         target = self._room_or_default(room_id)
+        posted_as_user = self._posts_as_user(as_user)
+        extra: dict[str, Any] = {
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": thread_root,
+                "is_falling_back": True,
+                "m.in_reply_to": {"event_id": thread_root},
+            }
+        }
+        if posted_as_user:
+            extra[_BRIDGED_USER_POST_KEY] = True
         content = _text_content(
             text,
-            extra={
-                "m.relates_to": {
-                    "rel_type": "m.thread",
-                    "event_id": thread_root,
-                    "is_falling_back": True,
-                    "m.in_reply_to": {"event_id": thread_root},
-                }
-            },
+            extra=extra,
         )
         resp = await self._send(
             self._client_for(as_user),
@@ -176,7 +190,7 @@ class MatrixIO:
             "m.room.message",
             content,
         )
-        self._record_self_post(str(resp.event_id), as_user)
+        self._record_self_post(str(resp.event_id), posted_as_user)
         return str(resp.event_id)
 
     async def edit_top_level(self, ts: str, text: str, room_id: str | None = None) -> None:

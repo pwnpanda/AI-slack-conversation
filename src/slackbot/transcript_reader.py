@@ -55,6 +55,12 @@ def _extract_tool_summary(content: Any) -> str:
 _FINGERPRINT_BYTES = 64
 
 
+def _is_internal_hook_prompt(text: str) -> bool:
+    stripped = text.strip()
+    starts_with_hook = stripped.startswith("<hook_prompt>") or stripped.startswith("<hook_prompt ")
+    return starts_with_hook and stripped.endswith("</hook_prompt>")
+
+
 class TranscriptReader:
     """Tail a JSONL file. Holds a byte offset and yields parsed events on drain()."""
 
@@ -152,6 +158,8 @@ class TranscriptReader:
                 return None
             text = _extract_text(payload.get("content"))
             if not text:
+                return None
+            if role == "user" and _is_internal_hook_prompt(text):
                 return None
             return {
                 "kind": "prompt" if role == "user" else "response",

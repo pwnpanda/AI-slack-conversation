@@ -19,7 +19,7 @@ from slackbot.local_llm_client import LocalLlamaClient
 from slackbot.local_llm_proxy import LocalLlmProxy
 from slackbot.logging_setup import configure as configure_logging
 from slackbot.matrix_commands import HELP_TEXT, MatrixCommandHandler, is_help_command
-from slackbot.matrix_io import MatrixIO
+from slackbot.matrix_io import MatrixIO, is_bridged_user_post
 from slackbot.matrix_rooms import ensure_joined, resolve_host_room
 from slackbot.registry import Registry
 from slackbot.reply_router import ReplyRouter
@@ -96,13 +96,9 @@ async def amain() -> None:
         user_client.user_id = cfg.matrix_user_user_id
         log.info("user-account mirroring enabled (puppet user=%s)", cfg.matrix_user_user_id)
 
-    # Dedupe by Matrix event_id so a message delivered via the on_room_message
-    # callback (and potentially also via initial sync replay) only gets
-    # actuated once. Also used as a self-loop guard for the user-account
-    # puppet: when the bot posts as the human via the second client, the
-    # @ai-bot sync still sees that event in the room timeline; without
-    # this set, it'd route the bot's own post to the actuator and the
-    # text would loop forever into the pane.
+    # Dedupe by Matrix event_id so the callback actuates each message once.
+    # User-account mirrors also carry a content marker because their sync
+    # event can arrive before room_send returns the event_id.
     delivered_event_ids: set[str] = set()
     _DEDUPE_CAP = 4096
 
@@ -228,6 +224,9 @@ async def amain() -> None:
         if event.event_id in delivered_event_ids:
             return  # something we posted (e.g. as the user puppet) coming back via sync
         content = event.source.get("content", {}) if hasattr(event, "source") else {}
+        if is_bridged_user_post(content):
+            _remember_self_post(event.event_id)
+            return
         relates = content.get("m.relates_to") or {}
         text = getattr(event, "body", "") or content.get("body", "")
         # Top-level (non-threaded) messages may carry slash commands.

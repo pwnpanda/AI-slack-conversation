@@ -100,7 +100,8 @@ async def test_claude_start_creates_row(reg: Registry, sup: Supervisor) -> None:
 @pytest.mark.asyncio
 async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> None:
     matrix = FakeMatrixIO()
-    h = EventHandlers(reg, sup, matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
     await h.handle(_start(agent="codex"))
     sess = reg.get_session("s1")
     assert sess is not None
@@ -108,6 +109,22 @@ async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> Non
     assert sess.name is not None
     assert sess.name.startswith("codex-")
     assert len(matrix.top_level_posts) == 1
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_unroutable_codex_start_does_not_create_thread(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+
+    await h.handle(_start(agent="codex"))
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert sess.name is None
+    assert matrix.top_level_posts == []
     await sup.shutdown()
 
 
@@ -227,7 +244,13 @@ async def test_notification_enqueues_into_worker(
 async def test_direct_prompt_and_response_mirror_without_transcript(
     reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO
 ) -> None:
-    h = EventHandlers(reg, sup, shared_matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(
+        reg,
+        sup,
+        shared_matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: route,
+    )
     await h.handle(_start(agent="codex"))
     sess = reg.get_session("s1")
     assert sess is not None and sess.matrix_thread_root is not None
@@ -247,7 +270,13 @@ async def test_direct_response_does_not_duplicate_transcript_backed_session(
 ) -> None:
     transcript = tmp_path / "tx.jsonl"
     transcript.write_text("")
-    h = EventHandlers(reg, sup, shared_matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(
+        reg,
+        sup,
+        shared_matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: route,
+    )
     await h.handle(_start(agent="codex") | {"transcript_path": str(transcript)})
     sess = reg.get_session("s1")
     assert sess is not None and sess.matrix_thread_root is not None
