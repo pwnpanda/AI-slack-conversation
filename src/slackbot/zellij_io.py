@@ -8,6 +8,13 @@ import subprocess
 
 log = logging.getLogger(__name__)
 
+# Codex's composer treats an Enter that arrives within this long of fast typed
+# input as part of a paste and inserts a newline instead of submitting
+# (PASTE_ENTER_SUPPRESS_WINDOW in codex-rs/tui/src/bottom_pane/paste_burst.rs).
+CODEX_PASTE_ENTER_WINDOW_SECONDS = 0.12
+# Pause between typing text and pressing Enter, with margin over that window.
+ENTER_AFTER_TEXT_DELAY_SECONDS = 0.4
+
 
 class ZellijError(RuntimeError):
     pass
@@ -21,6 +28,7 @@ class ZellijActuator:
     async def deliver(self, session: str, pane_id: str, text: str) -> None:
         async with self._lock:
             await self._zellij(session, "action", "write-chars", "--pane-id", pane_id, text)
+            await asyncio.sleep(ENTER_AFTER_TEXT_DELAY_SECONDS)
             await self._zellij(session, "action", "write", "--pane-id", pane_id, "13")
 
     async def deliver_keys(self, session: str, pane_id: str, keys: list[str]) -> None:
@@ -75,6 +83,7 @@ class ZellijActuator:
             if initial_text:
                 await asyncio.sleep(delay_seconds)
                 await self._zellij(session, "action", "write-chars", initial_text)
+                await asyncio.sleep(ENTER_AFTER_TEXT_DELAY_SECONDS)
                 await self._zellij(session, "action", "write", "13")
 
     async def _session_exists(self, session: str) -> bool:

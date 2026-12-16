@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from slackbot.zellij_io import ZellijActuator, ZellijError
+from slackbot.zellij_io import CODEX_PASTE_ENTER_WINDOW_SECONDS, ZellijActuator, ZellijError
 
 
 def _make_fake_zellij(
@@ -184,3 +184,28 @@ async def test_spawn_pane_errors_when_target_session_missing(
     assert "ai" in msg and "not running" in msg
     # The new-pane action must NOT have been attempted.
     assert not log_file.exists() or "new-pane" not in log_file.read_text()
+
+
+@pytest.mark.asyncio
+async def test_deliver_waits_out_codex_paste_window_before_enter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex's composer treats Enter within 120 ms of fast typed input as part
+    of a paste and inserts a newline instead of submitting, so a reply typed
+    from Matrix would sit unsent in the input box."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "times.log"
+    script = bin_dir / "zellij"
+    script.write_text(f'#!/usr/bin/env bash\necho "$(date +%s%N) $4" >> {log_file}\n')
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    await ZellijActuator().deliver("main", "7", "hello")
+
+    (typed_ns, typed_action), (enter_ns, enter_action) = (
+        (int(ts), action)
+        for ts, action in (line.split() for line in log_file.read_text().splitlines())
+    )
+    assert (typed_action, enter_action) == ("write-chars", "write")
+    assert (enter_ns - typed_ns) / 1e9 > CODEX_PASTE_ENTER_WINDOW_SECONDS
