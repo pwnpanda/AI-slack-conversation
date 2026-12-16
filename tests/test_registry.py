@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-from slackbot.registry import Registry
+from slackbot.registry import RECOVERY_WINDOW_SECONDS, Registry
 
 
 def test_open_creates_schema(tmp_db_path: str) -> None:
@@ -404,4 +404,49 @@ def test_upsert_keeps_thread_root_when_room_is_unchanged(tmp_db_path: str) -> No
     sess = reg.get_session("s")
     assert sess is not None
     assert sess.matrix_thread_root == "$root:srv"
+    reg.close()
+
+
+def _named_predecessor(reg: Registry, sid: str, idle_seconds: int) -> None:
+    reg.upsert_session(
+        cc_session_id=sid,
+        cwd="/proj",
+        zellij_session="ai",
+        zellij_pane_id="21",
+        agent="claude",
+    )
+    reg.set_name(sid, f"name-{sid}")
+    reg._c().execute(
+        "UPDATE sessions SET last_event_at = last_event_at - ? WHERE cc_session_id = ?",
+        (idle_seconds, sid),
+    )
+
+
+def _find_in_pane_21(reg: Registry):
+    return reg.find_recoverable_session(
+        zellij_session="ai", zellij_pane_id="21", cwd="/proj", agent="claude", exclude_sid="new"
+    )
+
+
+def test_find_recoverable_session_returns_recent_predecessor_in_same_pane(
+    tmp_db_path: str,
+) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _named_predecessor(reg, "old", idle_seconds=60)
+    found = _find_in_pane_21(reg)
+    assert found is not None
+    assert found.cc_session_id == "old"
+    reg.close()
+
+
+def test_find_recoverable_session_ignores_predecessor_idle_past_window(
+    tmp_db_path: str,
+) -> None:
+    """Zellij reuses pane ids after a restart, so a months-old session in
+    'the same pane' is a coincidence, not a restart of this one."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _named_predecessor(reg, "stale", idle_seconds=RECOVERY_WINDOW_SECONDS + 60)
+    assert _find_in_pane_21(reg) is None
     reg.close()

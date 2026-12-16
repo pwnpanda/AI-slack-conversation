@@ -11,6 +11,12 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+# How long a dead session in the same Zellij pane still counts as "this
+# session's predecessor" for auto-recovery. Long enough to cover a crash or
+# a restart after lunch; short enough that a reused pane id from a later
+# Zellij run is not mistaken for a restart.
+RECOVERY_WINDOW_SECONDS = 6 * 3600
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
   cc_session_id      TEXT PRIMARY KEY,
@@ -412,11 +418,16 @@ class Registry:
         first-named one would silently steal every other restart's
         identity. Pane id is the only field that's truly per-CC.
 
+        Zellij reuses pane ids after a restart, so only a predecessor active
+        within RECOVERY_WINDOW_SECONDS counts; an older one in "the same pane"
+        is a coincidence and would rebind a fresh session to a stale thread.
+
         The caller decides whether the candidate is actually dead via
         session_is_alive.
         """
         if not zellij_pane_id:
             return None
+        cutoff = int(time.time()) - RECOVERY_WINDOW_SECONDS
         row = (
             self._c()
             .execute(
@@ -428,10 +439,11 @@ class Registry:
                   AND zellij_pane_id = ?
                   AND agent = ?
                   AND cc_session_id != ?
+                  AND last_event_at >= ?
                 ORDER BY last_event_at DESC
                 LIMIT 1
                 """,
-                (cwd, zellij_session, zellij_pane_id, agent, exclude_sid),
+                (cwd, zellij_session, zellij_pane_id, agent, exclude_sid, cutoff),
             )
             .fetchone()
         )
