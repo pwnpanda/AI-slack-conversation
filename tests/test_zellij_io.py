@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 from pathlib import Path
@@ -129,29 +130,6 @@ async def test_deliver_keys_targets_the_requested_pane(
 
 
 @pytest.mark.asyncio
-async def test_spawn_pane_with_command_runs_new_pane_then_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    log_file = tmp_path / "calls.log"
-    _make_fake_zellij(bin_dir, log_file=log_file)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    act = ZellijActuator()
-    await act.spawn_pane_with_command(
-        session="main",
-        command_argv=("claude", "--dangerously-skip-permissions"),
-        initial_text="/rn kbd",
-        delay_seconds=0.01,
-    )
-    calls = log_file.read_text().splitlines()
-    assert len(calls) == 3
-    assert "action new-pane -- claude --dangerously-skip-permissions" in calls[0]
-    assert "action write-chars /rn kbd" in calls[1]
-    assert "action write 13" in calls[2]
-
-
-@pytest.mark.asyncio
 async def test_spawn_pane_rejects_empty_argv() -> None:
     act = ZellijActuator()
     with pytest.raises(ZellijError):
@@ -209,3 +187,60 @@ async def test_deliver_waits_out_codex_paste_window_before_enter(
     )
     assert (typed_action, enter_action) == ("write-chars", "write")
     assert (enter_ns - typed_ns) / 1e9 > CODEX_PASTE_ENTER_WINDOW_SECONDS
+
+
+def _make_spawning_zellij(bin_dir: Path, log_file: Path, *, exited: bool) -> None:
+    """Fake zellij whose new pane is terminal_9, reported as exited or running."""
+    pane = {"id": 9, "is_plugin": False, "exited": exited, "exit_status": 127 if exited else None}
+    other = {"id": 9, "is_plugin": True, "exited": False, "exit_status": None}
+    script = bin_dir / "zellij"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+case "$*" in
+  "list-sessions --short --no-formatting") echo ai; exit 0 ;;
+  *"list-panes"*) echo '{json.dumps([other, pane])}'; exit 0 ;;
+  *"new-pane"*) echo "$@" >> {log_file}; echo terminal_9; exit 0 ;;
+esac
+echo "$@" >> {log_file}
+"""
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+
+@pytest.mark.asyncio
+async def test_spawn_raises_and_types_nothing_when_pane_command_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pane whose command is missing exits at once, but zellij still reports
+    new-pane as successful; the bot must not report the spawn as done."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "calls.log"
+    _make_spawning_zellij(bin_dir, log_file, exited=True)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    with pytest.raises(ZellijError, match=r"codex.*exited with status 127"):
+        await ZellijActuator().spawn_pane_with_command(
+            session="ai", command_argv=("codex",), initial_text="rn x", delay_seconds=0
+        )
+    assert not any("write" in line for line in log_file.read_text().splitlines())
+
+
+@pytest.mark.asyncio
+async def test_spawn_types_initial_text_when_pane_command_keeps_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "calls.log"
+    _make_spawning_zellij(bin_dir, log_file, exited=False)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    await ZellijActuator().spawn_pane_with_command(
+        session="ai", command_argv=("codex",), initial_text="rn x", delay_seconds=0
+    )
+    assert log_file.read_text().splitlines() == [
+        "--session ai action new-pane -- codex",
+        "--session ai action write-chars rn x",
+        "--session ai action write 13",
+    ]

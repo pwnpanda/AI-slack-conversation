@@ -259,6 +259,8 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
+- `/new`, `/newCodex` and `/resume` reply `❌ Failed to spawn …` instead of ✅ when the agent
+  command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
   Matrix message edits
 - Local Qwen3.5-4B chat through llama.cpp's authenticated localhost API

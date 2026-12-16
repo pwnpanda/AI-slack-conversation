@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
 
@@ -59,6 +60,10 @@ class ZellijActuator:
     ) -> None:
         """Open a new pane running *command_argv*, then type *initial_text* + Enter.
 
+        zellij reports new-pane as successful even when the command cannot
+        start (e.g. not on the zellij server's PATH), so after delay_seconds
+        the pane is checked and a ZellijError raised if its command exited.
+
         Holds the lock through the whole sequence so other deliveries can't
         steal focus between the new-pane and the write-chars. The sleep
         blocks other zellij actuations for delay_seconds — acceptable at
@@ -79,12 +84,36 @@ class ZellijActuator:
                 f"systemd/zellij-ai.service to keep it always up."
             )
         async with self._lock:
-            await self._zellij(session, "action", "new-pane", "--", *command_argv)
+            pane_id = await self._zellij(session, "action", "new-pane", "--", *command_argv)
+            await asyncio.sleep(delay_seconds)
+            await self._raise_if_pane_exited(session, pane_id.strip(), command_argv)
             if initial_text:
-                await asyncio.sleep(delay_seconds)
                 await self._zellij(session, "action", "write-chars", initial_text)
                 await asyncio.sleep(ENTER_AFTER_TEXT_DELAY_SECONDS)
                 await self._zellij(session, "action", "write", "13")
+
+    async def _raise_if_pane_exited(
+        self, session: str, pane_id: str, command_argv: tuple[str, ...] | list[str]
+    ) -> None:
+        listing = await self._zellij(session, "action", "list-panes", "--json", "--state")
+        number = pane_id.removeprefix("terminal_")
+        pane = next(
+            (
+                p
+                for p in json.loads(listing)
+                if not p.get("is_plugin") and str(p.get("id")) == number
+            ),
+            None,
+        )
+        command = " ".join(command_argv)
+        if pane is None:
+            raise ZellijError(f"pane {pane_id} for `{command}` closed right after starting")
+        if pane.get("exited"):
+            raise ZellijError(
+                f"`{command}` exited with status {pane.get('exit_status')} right after "
+                f"starting in pane {pane_id}; check that it is on the PATH of zellij "
+                f"session '{session}' or configure an absolute path"
+            )
 
     async def _session_exists(self, session: str) -> bool:
         """True iff *session* appears in `zellij list-sessions --short -n`."""
@@ -101,7 +130,7 @@ class ZellijActuator:
         names = {line.strip() for line in result.stdout.splitlines() if line.strip()}
         return session in names
 
-    async def _zellij(self, session: str, *args: str, allow_already: bool = False) -> None:
+    async def _zellij(self, session: str, *args: str, allow_already: bool = False) -> str:
         cmd = ["zellij", "--session", session, *args]
         result = await asyncio.to_thread(
             subprocess.run, cmd, capture_output=True, text=True, check=False
@@ -115,6 +144,10 @@ class ZellijActuator:
             # state for us, not a failure.
             if allow_already and "already focused" in stderr:
                 log.debug("zellij focus no-op (pane already focused): %s", " ".join(args))
-                return
+                return ""
             raise ZellijError(f"zellij {' '.join(args)} -> {result.returncode}: {stderr}")
         log.debug("zellij ok: %s", " ".join(args))
+        stdout = result.stdout
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode(errors="replace")
+        return stdout
