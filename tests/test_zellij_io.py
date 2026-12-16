@@ -240,7 +240,7 @@ async def test_spawn_types_initial_text_when_pane_command_keeps_running(
         session="ai", command_argv=("codex",), initial_text="rn x", delay_seconds=0
     )
     assert log_file.read_text().splitlines() == [
-        "--session ai action new-pane -- codex",
+        f"--session ai action new-pane --cwd {Path.home()} -- codex",
         "--session ai action write-chars rn x",
         "--session ai action write 13",
     ]
