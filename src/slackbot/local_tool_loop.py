@@ -32,8 +32,7 @@ log = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 40
 STOPPED_RESULT = "not run: Robin stopped this round"
-NO_APPROVER_RESULT = "not run: no approver configured"
-ABANDONED_RESULT = "not run: abandoned in the browser"
+ABANDONED_RESULT = "not run: round was abandoned"
 _YES = frozenset({"y", "yes"})
 _NO = frozenset({"n", "no"})
 _CLIENT_ERRORS = (RuntimeError, aiohttp.ClientError, TimeoutError)
@@ -134,7 +133,7 @@ class ToolLoop:
         store: LocalChatStore,
         matrix: ThreadPoster,
         policy: ToolPolicy,
-        approver: str | None,
+        approver: str,
         edit_interval_seconds: float,
     ) -> None:
         self._client = client
@@ -150,13 +149,18 @@ class ToolLoop:
     async def reply(self, room_id: str, thread_root: str, text: str, sender: str) -> None:
         """Route a thread message: approval answer, ignored, or a new model turn.
 
-        Only the approver can answer. A posted request that is still waiting takes
-        ``y``/``yes`` (run), ``n``/``no`` (refuse) or other text (refuse, then a new turn).
+        Only the approver can answer or start a turn: auto-allowed tools include shell
+        access, so another account's message is logged and ignored. A posted request that
+        is still waiting takes ``y``/``yes`` (run), ``n``/``no`` (refuse) or other text
+        (refuse, then a new turn).
         A bare approval word while a loop runs with nothing waiting is not a new turn; with
         no loop running it is an ordinary message.
         """
         key = (room_id, thread_root)
-        if await self._consume_approval_answer(key, text, sender):
+        if sender != self._approver:
+            log.warning("ignoring message from %s in local thread %s", sender, key)
+            return
+        if await self._consume_approval_answer(key, text):
             return
         if key in self._runs:
             self.cancel(room_id, thread_root, "new message")
@@ -169,7 +173,7 @@ class ToolLoop:
             if not self._store.exists(*key):
                 log.info("local thread %s was deleted; dropping message", key)
                 return
-            # A tool round abandoned in the browser leaves call ids the model never saw answered.
+            # A round abandoned in the browser or cut off by a crash leaves call ids unanswered.
             for call_id in unanswered_tool_calls(self._store.load(*key).messages):
                 result = {"role": "tool", "tool_call_id": call_id, "content": ABANDONED_RESULT}
                 self._store.append_message(*key, result)
@@ -233,16 +237,13 @@ class ToolLoop:
         # A turn still holding the old lock re-checks that the thread exists and stops.
         self._locks.pop(key, None)
 
-    async def _consume_approval_answer(self, key: _Key, text: str, sender: str) -> bool:
-        """Handle the message as an approval answer; return True when nothing else follows."""
-        if self._approval_pending(key) and sender != self._approver:
-            log.warning("ignoring reply from %s in %s: approval pending", sender, key)
-            return True
+    async def _consume_approval_answer(self, key: _Key, text: str) -> bool:
+        """Handle the approver's message as an answer; return True when nothing else follows."""
         if key in self._waiters:
             return self._answer_live_approval(key, text)
         if self._has_stale_approval(key):
             return await self._answer_stale_approval(key, text)
-        if key in self._runs and sender == self._approver and _is_approval_word(text):
+        if key in self._runs and _is_approval_word(text):
             # Most likely a second answer to a request already decided: never a new turn.
             log.info("approval word in %s with nothing waiting; ignored", key)
             await self._show(key, nothing_to_approve())
@@ -325,6 +326,8 @@ class ToolLoop:
         try:
             messages = self._store.recent_messages(*key)
             turn = await self._stream(run, messages, tools, self._live_edits(event_id, room_id))
+            if turn is not None and turn.error is not None:
+                raise RuntimeError(turn.error)
         except Exception as exc:
             log.exception("local model response failed")
             text = f"❌ Local model request failed: {exc}"
@@ -425,9 +428,6 @@ class ToolLoop:
     ) -> _CallOutcome:
         if not self._policy.needs_approval(call.name):
             return _CallOutcome(await self._run_and_show(key, call, record))
-        if self._approver is None:
-            await self._show(key, not_run(call, NO_APPROVER_RESULT))
-            return _CallOutcome(NO_APPROVER_RESULT, stop=NO_APPROVER_RESULT)
         decision = await self._ask(key, run, call)
         if decision.kind == "run":
             return _CallOutcome(await self._run_and_show(key, call, record))

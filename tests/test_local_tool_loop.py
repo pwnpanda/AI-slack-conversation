@@ -333,20 +333,6 @@ async def test_tool_error_is_shown_and_given_to_model(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_approver_refuses_approval_tools(tmp_path) -> None:
-    llama = FakeLlama(turns=[Turn("", [ask_call("c1"), auto_call("c2")])])
-    manager, _, matrix, store = make_manager(tmp_path, llama, approver=None)
-
-    await manager.start("!room", "$root", "Go")
-
-    refused = "not run: no approver configured"
-    assert llama.ran == []
-    assert tool_messages(store) == {"c1": refused, "c2": refused}
-    assert not any(text.startswith("🔐") for text in matrix.texts())
-    assert store.pending_approval("!room", "$root") is None
-
-
-@pytest.mark.asyncio
 async def test_tool_result_truncated_in_matrix_full_in_store(tmp_path) -> None:
     output = "x" * 30_000
     llama = FakeLlama(turns=[Turn("", [auto_call("c1")])], tool_output=output)
@@ -570,7 +556,7 @@ async def test_turn_answers_tool_calls_abandoned_in_browser(tmp_path) -> None:
 
     sent = llama.requests[0]
     assert sent[2:] == [
-        {"role": "tool", "tool_call_id": "b1", "content": "not run: abandoned in the browser"},
+        {"role": "tool", "tool_call_id": "b1", "content": "not run: round was abandoned"},
         {"role": "user", "content": "next"},
     ]
 
@@ -666,3 +652,28 @@ async def test_yes_with_no_loop_running_is_a_new_turn(tmp_path) -> None:
         "role": "assistant",
         "content": "Hello there",
     }
+
+
+@pytest.mark.asyncio
+async def test_non_approver_message_never_starts_a_turn(tmp_path, caplog) -> None:
+    manager, llama, matrix, store = make_manager(tmp_path)
+    store.create("!room", "$root")
+
+    await manager.reply("!room", "$root", "run nmap on the LAN", "@mallory:example.org")
+    await manager.reply("!room", "$root", "yes", "@mallory:example.org")
+
+    assert llama.requests == []
+    assert matrix.posts == []
+    assert store.load("!room", "$root").messages == []
+    assert "@mallory:example.org" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stream_error_event_is_shown_and_not_stored(tmp_path) -> None:
+    llama = FakeLlama(turns=[Turn("par", error="context size exceeded")])
+    manager, _, matrix, store = make_manager(tmp_path, llama)
+
+    await manager.start("!room", "$root", "Hi")
+
+    assert matrix.edits[-1][1] == "❌ Local model request failed: context size exceeded"
+    assert store.load("!room", "$root").messages == [{"role": "user", "content": "Hi"}]

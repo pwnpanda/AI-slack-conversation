@@ -28,6 +28,7 @@ def ask_call(call_id: str, command: str = "apt-get update") -> ToolCall:
 class Turn:
     content: str = ""
     calls: list[ToolCall] = field(default_factory=list)
+    error: str | None = None
 
 
 def _accumulator(turn: Turn) -> StreamAccumulator:
@@ -40,6 +41,9 @@ def _accumulator(turn: Turn) -> StreamAccumulator:
         deltas.append({"tool_calls": [{"index": index, "id": call.id, "function": function}]})
     for delta in deltas:
         accumulator.feed(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n")
+    if turn.error is not None:
+        error = {"error": {"code": 500, "message": turn.error, "type": "server_error"}}
+        accumulator.feed(f"data: {json.dumps(error)}\n\n")
     return accumulator
 
 
@@ -139,7 +143,7 @@ class FakeMatrix:
             await self.changed.wait_for(seen)
 
 
-def make_manager(tmp_path, llama=None, approver: str | None = ROBIN):
+def make_manager(tmp_path, llama=None, approver: str = ROBIN):
     llama = llama or FakeLlama()
     matrix = FakeMatrix()
     store = LocalChatStore(str(tmp_path))

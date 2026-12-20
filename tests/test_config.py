@@ -144,3 +144,10 @@ def test_local_chat_with_approver_loads(env_full: None, monkeypatch: pytest.Monk
     monkeypatch.setenv("LLAMA_API_KEY", "key")
     monkeypatch.setenv("MATRIX_USER_USER_ID", "@robin:matrix.example.com")
     assert load_config().local_llm.enabled is True
+
+
+def test_tool_policy_path_expands_home(env_full: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/home/tester")
+    monkeypatch.setenv("LOCAL_LLM_TOOL_POLICY", "~/.config/tools.json")
+
+    assert load_config().local_llm.tool_policy_path == "/home/tester/.config/tools.json"

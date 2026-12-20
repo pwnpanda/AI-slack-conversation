@@ -135,3 +135,35 @@ async def test_concurrent_starts_share_thread_and_post_tail_once(tmp_path) -> No
 
     assert first[0] == second[0]
     assert matrix.user_posts == ["Same"]
+
+
+@pytest.mark.asyncio
+async def test_next_start_waits_for_finish_to_post_its_tool_lines(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    real_post_in_thread = matrix.post_in_thread
+
+    async def slow_tool_lines(thread_root: str, text: str, room_id=None, as_user=False) -> str:
+        if text.startswith("🔧"):
+            await asyncio.sleep(0.05)
+        return await real_post_in_thread(thread_root, text, room_id=room_id, as_user=as_user)
+
+    matrix.post_in_thread = slow_tool_lines
+    mirror = manager.web_mirror
+    prompt = {"role": "user", "content": "a"}
+    root, event = await mirror.start_web_mirror("!room", [prompt], "conv")
+    calls = [
+        {"id": f"c{n}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        for n in (1, 2)
+    ]
+    reply = {"role": "assistant", "content": "", "tool_calls": calls}
+    results = [{"role": "tool", "tool_call_id": f"c{n}", "content": "x"} for n in (1, 2)]
+    follow_up = [prompt, reply, *results, {"role": "user", "content": "b"}]
+
+    await asyncio.gather(
+        mirror.finish_web_mirror("!room", root, event, [prompt], reply),
+        mirror.start_web_mirror("!room", follow_up, "conv"),
+    )
+
+    texts = matrix.texts(root)
+    assert texts.index("🔧 read_file · {}") < texts.index("b")
+    assert store.browser_snapshot("!room", root) == follow_up

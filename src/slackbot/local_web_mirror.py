@@ -79,6 +79,8 @@ class WebMirror:
         self._matrix = matrix
         self._take_over = take_over
         self._locks: dict[str, asyncio.Lock] = {}
+        # Lets a finish take the lock of the conversation its start resolved.
+        self._thread_conversations: dict[str, str] = {}
 
     async def start_web_mirror(
         self,
@@ -95,13 +97,19 @@ class WebMirror:
         Returns:
             The thread root and the event id of the placeholder answer message.
         """
-        lock = self._locks.setdefault(conversation_id, asyncio.Lock()) if conversation_id else None
-        async with lock or contextlib.nullcontext():
+        async with self._lock(conversation_id):
             thread_root = await self._web_thread(room_id, conversation_id)
+            if conversation_id:
+                self._thread_conversations[thread_root] = conversation_id
             await self._set_title(room_id, thread_root, messages)
             await self._post_new_messages(room_id, thread_root, messages)
             response_event = await self._matrix.post_in_thread(thread_root, "…", room_id=room_id)
         return thread_root, response_event
+
+    def _lock(self, conversation_id: str | None) -> contextlib.AbstractAsyncContextManager[object]:
+        if not conversation_id:
+            return contextlib.nullcontext()
+        return self._locks.setdefault(conversation_id, asyncio.Lock())
 
     async def _set_title(
         self,
@@ -160,8 +168,21 @@ class WebMirror:
     ) -> None:
         """Store the browser history plus the streamed reply and show the reply.
 
-        A reply with only tool calls turns the placeholder into the first tool line.
+        A reply with only tool calls turns the placeholder into the first tool line. It runs
+        under the conversation's lock, so a following request's start neither interleaves
+        with these lines nor gets its snapshot overwritten.
         """
+        async with self._lock(self._thread_conversations.get(thread_root)):
+            await self._finish(room_id, thread_root, response_event, messages, reply)
+
+    async def _finish(
+        self,
+        room_id: str,
+        thread_root: str,
+        response_event: str,
+        messages: list[dict[str, Any]],
+        reply: dict[str, Any],
+    ) -> None:
         if self._store.exists(room_id, thread_root):
             # A Matrix turn started during the browser's stream writes to the old history.
             self._take_over(room_id, thread_root, _BROWSER_REASON)

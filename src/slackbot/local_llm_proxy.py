@@ -6,7 +6,7 @@ import asyncio
 import codecs
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -76,7 +76,7 @@ class _LiveEdits:
     newer answer.
     """
 
-    def __init__(self, edit: Callable[[str], Awaitable[None]]) -> None:
+    def __init__(self, edit: Callable[[str], Coroutine[Any, Any, None]]) -> None:
         self._edit = edit
         self._task: asyncio.Task[None] | None = None
         self._last_start = float("-inf")
@@ -214,8 +214,17 @@ class LocalLlmProxy:
             raise
         if mirror is not None and edits is not None:
             await edits.stop()
-            await self._finish_mirror(mirror, stream.assistant_message())
+            await self._end_mirror(mirror, stream)
         return response
+
+    async def _end_mirror(self, mirror: _Mirror, stream: StreamAccumulator) -> None:
+        """Finish the mirror, or show the stream's error event and store nothing."""
+        if stream.error is None:
+            await self._finish_mirror(mirror, stream.assistant_message())
+            return
+        log.warning("local model stream ended with an error: %s", stream.error)
+        text = f"❌ Local model error: {stream.error}"
+        await self._bounded("finish", self._update_mirror(mirror.response_event, text))
 
     def _live_edits(self, mirror: _Mirror | None) -> _LiveEdits | None:
         if mirror is None:

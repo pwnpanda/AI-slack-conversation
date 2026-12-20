@@ -230,8 +230,15 @@ RESULT = {"role": "tool", "tool_call_id": "c1", "content": "a.txt"}
 DROP = "drop"
 
 
+ERROR_DELTA = {"error": {"code": 500, "message": "context size exceeded"}}
+
+
 def _sse(deltas: list[dict[str, Any]]) -> bytes:
-    lines = [f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n" for delta in deltas]
+    """Encode deltas as stream events; ``ERROR_DELTA`` becomes llama-server's error event."""
+    events = [
+        delta if delta is ERROR_DELTA else {"choices": [{"delta": delta}]} for delta in deltas
+    ]
+    lines = [f"data: {json.dumps(event)}\n\n" for event in events]
     return ("".join(lines) + "data: [DONE]\n\n").encode()
 
 
@@ -544,3 +551,17 @@ async def test_stalled_mirror_finish_never_holds_back_a_buffered_answer(aiohttp_
 
     assert body["choices"][0]["message"]["content"] == "ok"
     assert mirror.finishes[0][4] == {"role": "assistant", "content": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_stream_error_event_is_shown_in_the_thread(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "par"}, ERROR_DELTA]])
+    client, _, _, matrix, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [PROMPT])
+    finally:
+        await client.close()
+
+    root = _thread_root(store)
+    assert matrix.edits[-1][1] == "❌ Local model error: context size exceeded"
+    assert store.load("!room", root).messages == [PROMPT]

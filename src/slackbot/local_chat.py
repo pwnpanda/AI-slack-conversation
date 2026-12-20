@@ -47,7 +47,7 @@ class LocalChatManager:
         store: LocalChatStore,
         matrix: _MatrixProto,
         policy: ToolPolicy,
-        approver: str | None,
+        approver: str,
         edit_interval_seconds: float = 0.75,
     ) -> None:
         self._store = store

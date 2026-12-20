@@ -17,10 +17,21 @@ class ToolCall:
     arguments: str
 
 
+def _error_text(error: object) -> str:
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    return str(error)
+
+
 class StreamAccumulator:
-    """Incrementally parses ``data:`` lines of a chat completion stream."""
+    """Incrementally parses ``data:`` lines of a chat completion stream.
+
+    A mid-stream ``{"error": ...}`` event (llama-server reports e.g. a context overflow
+    this way) is kept in ``error``.
+    """
 
     def __init__(self) -> None:
+        self.error: str | None = None
         self._buffer = ""
         self._content = ""
         self._partial_calls: dict[int, dict[str, str]] = {}
@@ -68,7 +79,11 @@ class StreamAccumulator:
         if data == "[DONE]":
             return ""
         try:
-            delta = json.loads(data)["choices"][0]["delta"]
+            event = json.loads(data)
+            if isinstance(event, dict) and "error" in event:
+                self.error = _error_text(event["error"])
+                return ""
+            delta = event["choices"][0]["delta"]
         except (KeyError, IndexError, TypeError, json.JSONDecodeError):
             logger.debug("Ignoring unparseable stream line: %.80s", data)
             return ""

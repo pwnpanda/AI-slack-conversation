@@ -72,3 +72,27 @@ def test_malformed_tool_call_deltas_do_not_raise() -> None:
     acc.feed(_tool_delta(0, id="a", function={"name": "bash", "arguments": "{}"}))
     acc.feed(_sse({"tool_calls": ["junk", {"index": "x", "function": "bad"}]}))
     assert ToolCall("a", "bash", "{}") in acc.tool_calls
+
+
+def test_error_event_is_captured() -> None:
+    accumulator = StreamAccumulator()
+    accumulator.feed(_sse({"content": "par"}))
+    error = {"error": {"code": 500, "message": "context size exceeded", "type": "server_error"}}
+    accumulator.feed(f"data: {json.dumps(error)}\n\n")
+
+    assert accumulator.error == "context size exceeded"
+    assert accumulator.content == "par"
+
+
+def test_error_event_without_message_is_kept_as_text() -> None:
+    accumulator = StreamAccumulator()
+    accumulator.feed('data: {"error": "boom"}\n\n')
+
+    assert accumulator.error == "boom"
+
+
+def test_no_error_by_default() -> None:
+    accumulator = StreamAccumulator()
+    accumulator.feed(_sse({"content": "ok"}))
+
+    assert accumulator.error is None

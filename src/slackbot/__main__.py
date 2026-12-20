@@ -153,7 +153,11 @@ async def amain() -> None:
     local_chat = None
     local_proxy_runner = None
     if cfg.local_llm.enabled:
-        if cfg.local_llm.base_url is None or cfg.local_llm.api_key is None:
+        if (
+            cfg.local_llm.base_url is None
+            or cfg.local_llm.api_key is None
+            or cfg.matrix_user_user_id is None
+        ):
             raise RuntimeError("Local model configuration is incomplete")
         local_chat = LocalChatManager(
             client=LocalLlamaClient(

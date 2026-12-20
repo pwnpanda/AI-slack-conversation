@@ -84,6 +84,14 @@ def _default_tool_policy_path() -> str:
     return str(Path(config_home) / "claude-slack-bot" / "local-llm-tools.json")
 
 
+def _tool_policy_path() -> str:
+    # Env files are not shell-expanded, so "~/.config/..." arrives literally.
+    configured = os.environ.get("LOCAL_LLM_TOOL_POLICY")
+    if not configured:
+        return _default_tool_policy_path()
+    return str(Path(configured).expanduser())
+
+
 _WINDOWS_HOST_NAME = "windows-host"
 
 
@@ -129,7 +137,7 @@ def _local_llm_config() -> LocalLlmConfig:
         model=os.environ.get("LOCAL_LLM_MODEL", "qwen4-35b-a3b"),
         history_dir=os.environ.get("LOCAL_LLM_HISTORY_DIR") or _default_local_history_dir(),
         web_proxy_port=int(os.environ.get("LOCAL_LLM_WEB_PROXY_PORT", "9321")),
-        tool_policy_path=os.environ.get("LOCAL_LLM_TOOL_POLICY") or _default_tool_policy_path(),
+        tool_policy_path=_tool_policy_path(),
     )
 
 

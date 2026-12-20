@@ -198,7 +198,8 @@ A bare `y`/`yes`/`n`/`no` sent while a turn is running but nothing waits for app
 a second `y` to a request already answered) is answered with `🔐 nothing is waiting for approval`
 and does not stop the turn. With no turn running it is an ordinary message to the model.
 
-Replies from any other account are ignored. A pending approval is cancelled when the bot restarts,
+Messages from any other account in a local thread are logged and ignored: they neither answer
+an approval nor start a model turn, because auto-allowed tools include shell access. A pending approval is cancelled when the bot restarts,
 when the browser sends a request for the same conversation, when a new turn starts in the thread,
 or when the thread is deleted. A turn stops after 40 tool rounds.
 
