@@ -1,4 +1,9 @@
-from slackbot.local_history_diff import HistoryDiff, diff_history, normalize_message
+from slackbot.local_history_diff import (
+    HistoryDiff,
+    diff_history,
+    normalize_message,
+    unanswered_tool_calls,
+)
 from slackbot.local_llm_stream import ToolCall
 
 USER_1 = {"role": "user", "content": "list files"}
@@ -127,3 +132,20 @@ def test_normalize_message_tolerates_malformed_tool_calls() -> None:
         "content": "hi",
         "tool_calls": (ToolCall("", "", ""),),
     }
+
+
+def test_unanswered_tool_calls_of_trailing_round() -> None:
+    two_calls = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "function": {"name": "a", "arguments": "{}"}},
+            {"id": "c2", "function": {"name": "b", "arguments": "{}"}},
+        ],
+    }
+
+    assert unanswered_tool_calls([USER_1, two_calls, RESULT]) == ["c2"]
+    assert unanswered_tool_calls([USER_1, CALL, RESULT]) == []
+    assert unanswered_tool_calls([USER_1, CALL, RESULT, ANSWER_1]) == []
+    assert unanswered_tool_calls([USER_1, ANSWER_1]) == []
+    assert unanswered_tool_calls([]) == []

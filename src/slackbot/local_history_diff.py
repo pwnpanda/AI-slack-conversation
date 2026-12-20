@@ -97,3 +97,16 @@ def diff_history(snapshot: list[dict[str, Any]], incoming: list[dict[str, Any]])
     ):
         index += 1
     return HistoryDiff(diverged=index < len(snapshot), new_messages=list(incoming[index:]))
+
+
+def unanswered_tool_calls(messages: list[dict[str, Any]]) -> list[str]:
+    """Return the call ids of a trailing tool round that have no tool result yet."""
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") == "tool":
+            continue
+        if message.get("role") != "assistant":
+            return []
+        answered = {later.get("tool_call_id") for later in messages[index + 1 :]}
+        return [call.id for call in message_tool_calls(message) if call.id not in answered]
+    return []

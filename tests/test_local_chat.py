@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from tests.local_llm_fakes import ROBIN, make_manager
@@ -98,3 +100,38 @@ def test_delete_removes_persisted_conversation(tmp_path) -> None:
     manager.delete("!room", "$root")
 
     assert manager.is_conversation("!room", "$root") is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_thread_without_snapshot_posts_only_new_messages(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    old = [{"role": "user", "content": "Old"}, {"role": "assistant", "content": "Old answer"}]
+    store.replace_messages("!room", "$legacy", old)
+    store.save_web_thread("conv", "!room", "$legacy")
+
+    await manager.web_mirror.start_web_mirror(
+        "!room", [*old, {"role": "user", "content": "New"}], "conv"
+    )
+
+    assert matrix.texts("$legacy") == ["New", "…"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_starts_share_thread_and_post_tail_once(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    real_post_top_level = matrix.post_top_level
+
+    async def slow_post_top_level(text: str, room_id: str | None = None, as_user: bool = False):
+        await asyncio.sleep(0.01)
+        return await real_post_top_level(text, room_id=room_id, as_user=as_user)
+
+    matrix.post_top_level = slow_post_top_level
+    history = [{"role": "user", "content": "Same"}]
+
+    first, second = await asyncio.gather(
+        manager.web_mirror.start_web_mirror("!room", history, "conv"),
+        manager.web_mirror.start_web_mirror("!room", history, "conv"),
+    )
+
+    assert first[0] == second[0]
+    assert matrix.user_posts == ["Same"]

@@ -1,8 +1,10 @@
 import asyncio
+import contextlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -214,6 +216,7 @@ CALL = {
     ],
 }
 RESULT = {"role": "tool", "tool_call_id": "c1", "content": "a.txt"}
+DROP = "drop"
 
 
 def _sse(deltas: list[dict[str, Any]]) -> bytes:
@@ -225,15 +228,20 @@ def _sse(deltas: list[dict[str, Any]]) -> bytes:
 class ScriptedBackend:
     """Answers each completion with the next scripted delta list, or an HTTP error code."""
 
-    replies: list[list[dict[str, Any]] | int] = field(default_factory=list)
+    replies: list[list[dict[str, Any]] | int | str] = field(default_factory=list)
 
     async def completion(self, request: web.Request) -> web.StreamResponse:
         await request.read()
         reply = self.replies.pop(0)
-        if isinstance(reply, int):
+        if isinstance(reply, int) and not isinstance(reply, bool):
             return web.Response(status=reply, text="backend failed")
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
+        if reply == DROP:
+            await response.write(_sse([{"content": "partial"}]).split(b"data: [DONE]")[0])
+            assert request.transport is not None
+            request.transport.close()
+            return response
         await response.write(_sse(reply))
         return response
 
@@ -375,3 +383,28 @@ async def test_browser_request_cancels_matrix_activity(aiohttp_server, tmp_path)
     assert cancelled_at == [posts_before]
     assert llama.ran == []
     assert any("cancelled (continued in the browser)" in text for text in matrix.texts(root))
+
+
+@pytest.mark.asyncio
+async def test_interrupted_stream_marks_stopped_and_keeps_prompt(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "first"}], DROP, [{"content": "second try"}]])
+    client, _, _, matrix, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    follow_up = [
+        PROMPT,
+        {"role": "assistant", "content": "first"},
+        {"role": "user", "content": "more"},
+    ]
+    try:
+        await _browser_post(client, [PROMPT])
+        with contextlib.suppress(aiohttp.ClientError):
+            await _browser_post(client, follow_up)
+        await _browser_post(client, follow_up)
+    finally:
+        await client.close()
+
+    root = _thread_root(store)
+    assert matrix.user_posts == ["list files", "more"]
+    assert matrix.texts(root)[1:] == ["list files", "…", "more", "…", "…"]
+    stopped = [text for _, text, _ in matrix.edits if text == "⏹ stopped"]
+    assert len(stopped) == 1
+    assert matrix.edits[-1][1] == "second try"

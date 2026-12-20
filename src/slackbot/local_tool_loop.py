@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol
 import aiohttp
 
 from slackbot.local_chat_store import LocalChatStore, store_tool_result
+from slackbot.local_history_diff import unanswered_tool_calls
 from slackbot.local_llm_stream import StreamAccumulator, ToolCall
 from slackbot.local_tool_messages import (
     approval_cancelled,
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 40
 STOPPED_RESULT = "not run: Robin stopped this round"
 NO_APPROVER_RESULT = "not run: no approver configured"
+ABANDONED_RESULT = "not run: abandoned in the browser"
 _YES = frozenset({"y", "yes"})
 _NO = frozenset({"n", "no"})
 _CLIENT_ERRORS = (RuntimeError, aiohttp.ClientError, TimeoutError)
@@ -161,6 +163,10 @@ class ToolLoop:
             if not self._store.exists(*key):
                 log.info("local thread %s was deleted; dropping message", key)
                 return
+            # A tool round abandoned in the browser leaves call ids the model never saw answered.
+            for call_id in unanswered_tool_calls(self._store.load(*key).messages):
+                result = {"role": "tool", "tool_call_id": call_id, "content": ABANDONED_RESULT}
+                self._store.append_message(*key, result)
             self._store.append_message(*key, {"role": "user", "content": text})
             run = _Run()
             self._runs[key] = run

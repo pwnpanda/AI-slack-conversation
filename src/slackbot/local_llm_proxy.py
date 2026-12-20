@@ -30,6 +30,9 @@ _HOP_BY_HOP_HEADERS = {
 }
 
 
+_STOPPED = "⏹ stopped"
+
+
 class _MirrorProto(Protocol):
     async def start_web_mirror(
         self,
@@ -139,14 +142,20 @@ class LocalLlmProxy:
         stream = StreamAccumulator()
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         last_edit = 0.0
-        async for chunk in backend.content.iter_any():
-            await response.write(chunk)
-            additions = stream.feed(decoder.decode(chunk))
-            now = asyncio.get_running_loop().time()
-            if mirror is not None and additions and now - last_edit >= 0.75:
-                await self._update_mirror(mirror.response_event, stream.content)
-                last_edit = now
-        await response.write_eof()
+        try:
+            async for chunk in backend.content.iter_any():
+                await response.write(chunk)
+                additions = stream.feed(decoder.decode(chunk))
+                now = asyncio.get_running_loop().time()
+                if mirror is not None and additions and now - last_edit >= 0.75:
+                    await self._update_mirror(mirror.response_event, stream.content)
+                    last_edit = now
+            await response.write_eof()
+        except BaseException:
+            # Browser stop, client disconnect or backend drop: don't leave "…" behind.
+            if mirror is not None:
+                await self._update_mirror(mirror.response_event, _STOPPED)
+            raise
         if mirror is not None:
             await self._finish_mirror(mirror, stream.assistant_message())
         return response

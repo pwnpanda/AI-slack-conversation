@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
 from typing import Any, Protocol
@@ -67,6 +69,7 @@ class WebMirror:
         self._store = store
         self._matrix = matrix
         self._cancel_activity = cancel_activity
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def start_web_mirror(
         self,
@@ -83,7 +86,20 @@ class WebMirror:
         Returns:
             The thread root and the event id of the placeholder answer message.
         """
-        thread_root = await self._web_thread(room_id, conversation_id)
+        lock = self._locks.setdefault(conversation_id, asyncio.Lock()) if conversation_id else None
+        async with lock or contextlib.nullcontext():
+            thread_root = await self._web_thread(room_id, conversation_id)
+            await self._set_title(room_id, thread_root, messages)
+            await self._post_new_messages(room_id, thread_root, messages)
+            response_event = await self._matrix.post_in_thread(thread_root, "…", room_id=room_id)
+        return thread_root, response_event
+
+    async def _set_title(
+        self,
+        room_id: str,
+        thread_root: str,
+        messages: list[dict[str, Any]],
+    ) -> None:
         title = _web_title(messages)
         if title:
             await self._matrix.edit_top_level(
@@ -91,17 +107,31 @@ class WebMirror:
                 top_level_text(title, _WEB_SOURCE, "active", "local"),
                 room_id=room_id,
             )
-        snapshot: list[dict[str, Any]] = []
-        if self._store.exists(room_id, thread_root):
-            snapshot = self._store.browser_snapshot(room_id, thread_root)
-        diff = diff_history(snapshot, messages)
+
+    async def _post_new_messages(
+        self,
+        room_id: str,
+        thread_root: str,
+        messages: list[dict[str, Any]],
+    ) -> None:
+        """Post what is new since the last snapshot, then record the request as the snapshot.
+
+        Saving here keeps an interrupted stream (no finish) from posting the prompt again.
+        """
+        diff = diff_history(self._previous_history(room_id, thread_root), messages)
         if diff.diverged:
             await self._matrix.post_in_thread(thread_root, _CHANGED_NOTE, room_id=room_id)
         for message in diff.new_messages:
             await self._post_browser_message(room_id, thread_root, message)
         self._store.replace_messages(room_id, thread_root, messages)
-        response_event = await self._matrix.post_in_thread(thread_root, "…", room_id=room_id)
-        return thread_root, response_event
+        self._store.save_browser_snapshot(room_id, thread_root, messages)
+
+    def _previous_history(self, room_id: str, thread_root: str) -> list[dict[str, Any]]:
+        if not self._store.exists(room_id, thread_root):
+            return []
+        conversation = self._store.load(room_id, thread_root)
+        # Threads mirrored before snapshots existed only have their stored history.
+        return conversation.browser_snapshot or conversation.messages
 
     async def update_web_mirror(
         self,

@@ -555,3 +555,22 @@ async def test_cancel_while_showing_result_keeps_real_result(tmp_path) -> None:
         "c2": "not run: interrupted (CancelledError())",
     }
     assert_every_call_answered_once(store)
+
+
+@pytest.mark.asyncio
+async def test_turn_answers_tool_calls_abandoned_in_browser(tmp_path) -> None:
+    manager, llama, _, store = make_manager(tmp_path)
+    abandoned = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "b1", "function": {"name": "read_file", "arguments": "{}"}}],
+    }
+    store.replace_messages("!room", "$root", [{"role": "user", "content": "hi"}, abandoned])
+
+    await manager.reply("!room", "$root", "next", ROBIN)
+
+    sent = llama.requests[0]
+    assert sent[2:] == [
+        {"role": "tool", "tool_call_id": "b1", "content": "not run: abandoned in the browser"},
+        {"role": "user", "content": "next"},
+    ]
