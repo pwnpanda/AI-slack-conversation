@@ -131,6 +131,9 @@ for Claude, and send `/help` or `/?` to list all commands.
 
 For the local model, send `/local <prompt>` as a top-level message. Continue the conversation by
 replying inside its thread. Responses stream through Matrix edits. History is kept on disk.
+Only the configured human account (`MATRIX_USER_USER_ID`) can start, continue or delete a local
+conversation; `/local`, `/del` and 🗑️ on a local thread from any other account are logged and
+ignored.
 
 ### Local chat: setup and topology
 
@@ -199,7 +202,8 @@ a second `y` to a request already answered) is answered with `🔐 nothing is wa
 and does not stop the turn. With no turn running it is an ordinary message to the model.
 
 Messages from any other account in a local thread are logged and ignored: they neither answer
-an approval nor start a model turn, because auto-allowed tools include shell access. A pending approval is cancelled when the bot restarts,
+an approval nor start a model turn, because auto-allowed tools include shell access. The same
+holds for `/local` from another account, and for `/del` or 🗑️ on a local thread. A pending approval is cancelled when the bot restarts,
 when the browser sends a request for the same conversation, when a new turn starts in the thread,
 or when the thread is deleted. A turn stops after 40 tool rounds.
 
@@ -320,7 +324,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - `/new`, `/newCodex` and `/resume` reply `❌ Failed to spawn …` instead of ✅ when the agent
   command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
-  Matrix message edits
+  Matrix message edits; only the configured human account can start or delete one
 - Local chat through llama.cpp's authenticated API; `windows-host` in `LOCAL_LLM_BASE_URL` resolves
   to the WSL default gateway
 - Local-model tool calls with Matrix approvals (`y`/`n` from the configured human account), a

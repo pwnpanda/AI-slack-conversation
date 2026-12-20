@@ -52,12 +52,17 @@ class LocalChatManager:
     ) -> None:
         self._store = store
         self._matrix = matrix
+        self._approver = approver
         self._tools = ToolLoop(client, store, matrix, policy, approver, edit_interval_seconds)
         self._response_tasks: set[asyncio.Task[None]] = set()
         self.web_mirror = WebMirror(store, matrix, self.browser_takeover)
 
     def is_conversation(self, room_id: str, thread_root: str) -> bool:
         return self._store.exists(room_id, thread_root)
+
+    def is_approver(self, sender: str) -> bool:
+        """True if *sender* may start, continue or delete local conversations."""
+        return sender == self._approver
 
     async def start(self, room_id: str, thread_root: str, prompt: str) -> None:
         self._store.create(room_id, thread_root)

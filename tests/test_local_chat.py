@@ -270,3 +270,10 @@ async def test_start_cut_off_after_thread_creation_reuses_the_thread(tmp_path) -
 
     assert [event for event, text, _ in matrix.posts if "New Chat" in text] == [root]
     assert matrix.user_posts == ["hello"]
+
+
+def test_only_the_configured_account_is_approver(tmp_path) -> None:
+    manager, _, _, _ = make_manager(tmp_path)
+
+    assert manager.is_approver(ROBIN) is True
+    assert manager.is_approver("@eve:example.org") is False

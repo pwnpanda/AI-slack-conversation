@@ -29,7 +29,7 @@ _Top-level message in the room:_
 - `/new <name>` — open a new Claude pane in the `ai` zellij session, named `<name>`
 - `/newCodex <name>` — open a new Codex pane in the `ai` zellij session, named `<name>`
 - `/resume <name>` — open a pane resuming the named Claude session
-- `/local <prompt>` — start a streamed conversation with the local model
+- `/local <prompt>` — start a streamed conversation with the local model (your account only)
 - `/help` or `/?` — show this list
 
 _Reply inside a session's thread:_
@@ -71,6 +71,7 @@ class _ActuatorProto(Protocol):
 
 
 class _LocalChatProto(Protocol):
+    def is_approver(self, sender: str) -> bool: ...
     def start_background(self, room_id: str, thread_root: str, prompt: str) -> None: ...
 
 
@@ -98,15 +99,19 @@ class MatrixCommandHandler:
         self._new_pane_delay_seconds = new_pane_delay_seconds
         self._local_chat = local_chat
 
-    async def maybe_handle(self, room_id: str, text: str, msg_ts: str) -> bool:
-        """Return True if *text* matched a command and was handled."""
+    async def maybe_handle(self, room_id: str, text: str, msg_ts: str, sender: str) -> bool:
+        """Return True if *text* matched a command and was handled.
+
+        `/local` from anyone but the local chat's approver is logged and ignored (still
+        True): auto-allowed local-model tools include shell access.
+        """
         stripped = text.strip()
         if is_help_command(stripped):
             await self._matrix.post_in_thread(msg_ts, HELP_TEXT, room_id=room_id)
             return True
         m = _LOCAL_PATTERN.match(stripped)
         if m:
-            await self._handle_local(room_id, msg_ts, m.group(1))
+            await self._handle_local(room_id, msg_ts, m.group(1), sender)
             return True
         m = _NEW_CODEX_PATTERN.match(stripped)
         if m:
@@ -138,13 +143,18 @@ class MatrixCommandHandler:
             return True
         return False
 
-    async def _handle_local(self, room_id: str, msg_ts: str, prompt: str | None) -> None:
+    async def _handle_local(
+        self, room_id: str, msg_ts: str, prompt: str | None, sender: str
+    ) -> None:
         if self._local_chat is None:
             await self._matrix.post_in_thread(
                 msg_ts,
                 "❌ Local model integration is not configured on this host.",
                 room_id=room_id,
             )
+            return
+        if not self._local_chat.is_approver(sender):
+            log.warning("ignoring /local from %s in %s", sender, room_id)
             return
         if not prompt or not prompt.strip():
             await self._matrix.post_in_thread(

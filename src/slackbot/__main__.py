@@ -75,6 +75,23 @@ def route_local_reply(
     return True
 
 
+def delete_thread_if_allowed(
+    local_chat: LocalChatManager | None,
+    deleter: ThreadDeleter,
+    room_id: str,
+    thread_root: str,
+    sender: str,
+) -> bool:
+    """Delete a thread; only the approver may delete a local one. True if deleting."""
+    if local_chat is not None and local_chat.is_conversation(room_id, thread_root):
+        if not local_chat.is_approver(sender):
+            log.warning("ignoring delete of local thread %s from %s", thread_root, sender)
+            return False
+        local_chat.delete(room_id, thread_root)
+    deleter.start(room_id, thread_root)
+    return True
+
+
 async def amain() -> None:
     cfg = load_config()
     configure_logging(cfg.log_level)
@@ -213,9 +230,7 @@ async def amain() -> None:
             return
         _remember_self_post(event_id)
         if text.strip().lower() in ("/del", "/delete"):
-            if local_chat is not None and local_chat.is_conversation(room_id, thread_root):
-                local_chat.delete(room_id, thread_root)
-            deleter.start(room_id, thread_root)
+            delete_thread_if_allowed(local_chat, deleter, room_id, thread_root, sender)
             return
         if is_help_command(text):
             # Answer in the thread instead of typing "/help" into the agent's pane.
@@ -248,7 +263,9 @@ async def amain() -> None:
         text = getattr(event, "body", "") or content.get("body", "")
         # Top-level (non-threaded) messages may carry slash commands.
         if relates.get("rel_type") != "m.thread":
-            await commands.maybe_handle(room_id=room.room_id, text=text, msg_ts=event.event_id)
+            await commands.maybe_handle(
+                room_id=room.room_id, text=text, msg_ts=event.event_id, sender=event.sender
+            )
             return
         thread_root = relates.get("event_id")
         if not thread_root:
@@ -274,9 +291,7 @@ async def amain() -> None:
         is_local = local_chat is not None and local_chat.is_conversation(room.room_id, target)
         if sess is None and not is_local:
             return  # reaction on some non-thread-root event; ignore
-        if local_chat is not None and is_local:
-            local_chat.delete(room.room_id, target)
-        deleter.start(room.room_id, target)
+        delete_thread_if_allowed(local_chat, deleter, room.room_id, target, event.sender)
 
     def _on_sync(response) -> None:
         nonlocal backlog_consumed
