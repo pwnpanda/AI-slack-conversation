@@ -4,25 +4,39 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+TOOL_RESULT_LIMIT = 20_000
 
 
-@dataclass(frozen=True)
+def store_tool_result(text: str) -> str:
+    """Keep the head and tail of an oversized tool result, marking the cut."""
+    if len(text) <= TOOL_RESULT_LIMIT:
+        return text
+    half = TOOL_RESULT_LIMIT // 2
+    cut = len(text) - 2 * half
+    return f"{text[:half]}\n… [{cut} chars cut]\n{text[-half:]}"
+
+
+@dataclass
 class LocalConversation:
     """A Matrix thread and its ordered local-model messages."""
 
     room_id: str
     thread_root: str
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
+    browser_snapshot: list[dict[str, Any]] = field(default_factory=list)
+    pending_approval: dict[str, Any] | None = None
 
 
 class LocalChatStore:
     """Persist each Matrix conversation as an inspectable JSON file."""
 
-    def __init__(self, directory: str, max_prompt_chars: int = 12_000) -> None:
+    def __init__(self, directory: str, max_history_chars: int = 150_000) -> None:
         self._directory = Path(directory)
-        self._max_prompt_chars = max_prompt_chars
+        self._max_history_chars = max_history_chars
 
     def exists(self, room_id: str, thread_root: str) -> bool:
         return self._path(room_id, thread_root).is_file()
@@ -32,23 +46,68 @@ class LocalChatStore:
         self._save(conversation)
         return conversation
 
-    def append(self, room_id: str, thread_root: str, role: str, content: str) -> None:
+    def append_message(self, room_id: str, thread_root: str, message: dict[str, Any]) -> None:
         conversation = self.load(room_id, thread_root)
-        conversation.messages.append({"role": role, "content": content})
+        conversation.messages.append(message)
         self._save(conversation)
 
     def replace_messages(
         self,
         room_id: str,
         thread_root: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
     ) -> None:
-        conversation = LocalConversation(
-            room_id=room_id,
-            thread_root=thread_root,
-            messages=list(messages),
-        )
+        if self.exists(room_id, thread_root):
+            conversation = self.load(room_id, thread_root)
+            conversation.messages = list(messages)
+        else:
+            conversation = LocalConversation(room_id, thread_root, list(messages))
         self._save(conversation)
+
+    def browser_snapshot(self, room_id: str, thread_root: str) -> list[dict[str, Any]]:
+        return self.load(room_id, thread_root).browser_snapshot
+
+    def save_browser_snapshot(
+        self,
+        room_id: str,
+        thread_root: str,
+        messages: list[dict[str, Any]],
+    ) -> None:
+        conversation = self.load(room_id, thread_root)
+        conversation.browser_snapshot = list(messages)
+        self._save(conversation)
+
+    def pending_approval(self, room_id: str, thread_root: str) -> dict[str, Any] | None:
+        return self.load(room_id, thread_root).pending_approval
+
+    def save_pending_approval(
+        self,
+        room_id: str,
+        thread_root: str,
+        pending: dict[str, Any],
+    ) -> None:
+        conversation = self.load(room_id, thread_root)
+        conversation.pending_approval = pending
+        self._save(conversation)
+
+    def clear_pending_approval(self, room_id: str, thread_root: str) -> None:
+        conversation = self.load(room_id, thread_root)
+        conversation.pending_approval = None
+        self._save(conversation)
+
+    def pending_approvals(self) -> list[tuple[str, str, dict[str, Any]]]:
+        found: list[tuple[str, str, dict[str, Any]]] = []
+        if not self._directory.is_dir():
+            return found
+        for path in sorted(self._directory.glob("*.json")):
+            if path.name == "web-conversations.json":
+                continue
+            conversation = self._load_path(path)
+            if conversation.pending_approval is not None:
+                found.append(
+                    (conversation.room_id, conversation.thread_root, conversation.pending_approval)
+                )
+        return found
 
     def web_thread(self, conversation_id: str) -> tuple[str, str] | None:
         target = self._load_web_index().get(conversation_id)
@@ -68,11 +127,13 @@ class LocalChatStore:
         self._write_json(self._directory / "web-conversations.json", index)
 
     def load(self, room_id: str, thread_root: str) -> LocalConversation:
-        path = self._path(room_id, thread_root)
+        return self._load_path(self._path(room_id, thread_root))
+
+    def _load_path(self, path: Path) -> LocalConversation:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
-            raise RuntimeError(f"Local conversation does not exist: {thread_root}") from exc
+            raise RuntimeError(f"Local conversation does not exist: {path}") from exc
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"Local conversation history is invalid JSON: {path}") from exc
         messages = payload.get("messages")
@@ -82,19 +143,29 @@ class LocalChatStore:
             room_id=str(payload["room_id"]),
             thread_root=str(payload["thread_root"]),
             messages=messages,
+            browser_snapshot=payload.get("browser_snapshot") or [],
+            pending_approval=payload.get("pending_approval"),
         )
 
-    def recent_messages(self, room_id: str, thread_root: str) -> list[dict[str, str]]:
-        messages = self.load(room_id, thread_root).messages
-        selected: list[dict[str, str]] = []
+    def recent_messages(self, room_id: str, thread_root: str) -> list[dict[str, Any]]:
+        """Return the newest whole turns that fit the history budget.
+
+        A turn starts at a user message, so a tool call is never separated from its result.
+        An over-budget newest turn is returned whole.
+        """
+        turns: list[list[dict[str, Any]]] = []
+        for message in self.load(room_id, thread_root).messages:
+            if message.get("role") == "user" or not turns:
+                turns.append([])
+            turns[-1].append(message)
+        selected: list[dict[str, Any]] = []
         used = 0
-        for message in reversed(messages):
-            size = len(message.get("content", ""))
-            if selected and used + size > self._max_prompt_chars:
+        for turn in reversed(turns):
+            size = sum(len(json.dumps(message)) for message in turn)
+            if selected and used + size > self._max_history_chars:
                 break
-            selected.append(message)
+            selected = turn + selected
             used += size
-        selected.reverse()
         return selected
 
     def delete(self, room_id: str, thread_root: str) -> None:
@@ -139,6 +210,8 @@ class LocalChatStore:
             "room_id": conversation.room_id,
             "thread_root": conversation.thread_root,
             "messages": conversation.messages,
+            "browser_snapshot": conversation.browser_snapshot,
+            "pending_approval": conversation.pending_approval,
         }
         self._write_json(path, payload)
 

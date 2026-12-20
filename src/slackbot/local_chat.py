@@ -82,7 +82,7 @@ class LocalChatManager:
 
     async def reply(self, room_id: str, thread_root: str, text: str) -> None:
         async with self._lock:
-            self._store.append(room_id, thread_root, "user", text)
+            self._store.append_message(room_id, thread_root, {"role": "user", "content": text})
             await self._stream_response(room_id, thread_root)
 
     def reply_background(self, room_id: str, thread_root: str, text: str) -> None:
@@ -148,7 +148,7 @@ class LocalChatManager:
     ) -> None:
         answer = answer.strip() or "❌ Local model returned an empty response."
         await self.update_web_mirror(room_id, response_event, answer)
-        self._store.append(room_id, thread_root, "assistant", answer)
+        self._store.append_message(room_id, thread_root, {"role": "assistant", "content": answer})
 
     async def shutdown(self) -> None:
         for task in self._response_tasks:
@@ -197,4 +197,4 @@ class LocalChatManager:
         if not answer:
             answer = "❌ Local model returned an empty response."
         await self._matrix.edit_top_level(event_id, answer, room_id=room_id)
-        self._store.append(room_id, thread_root, "assistant", answer)
+        self._store.append_message(room_id, thread_root, {"role": "assistant", "content": answer})
