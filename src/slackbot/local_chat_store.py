@@ -107,7 +107,8 @@ class LocalChatStore:
                 continue
             try:
                 conversation = self._load_path(path)
-            except (RuntimeError, KeyError, AttributeError) as exc:
+            # One bad file must not stop startup's stale-approval cleanup.
+            except (RuntimeError, KeyError, AttributeError, UnicodeDecodeError, OSError) as exc:
                 logger.warning("Skipping unreadable local conversation file %s: %r", path, exc)
                 continue
             if conversation.pending_approval is not None:

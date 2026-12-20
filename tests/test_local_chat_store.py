@@ -188,3 +188,18 @@ def test_pending_approvals_skips_bad_files_with_warning(tmp_path: Path, caplog) 
     assert found == [(ROOM, THREAD, {"n": 1})]
     for name in ("bad-json.json", "no-messages.json", "no-ids.json", "list.json"):
         assert any(name in record.getMessage() for record in caplog.records)
+
+
+def test_pending_approvals_skips_undecodable_and_unreadable_files(tmp_path: Path, caplog) -> None:
+    store = LocalChatStore(str(tmp_path))
+    store.create(ROOM, THREAD)
+    store.save_pending_approval(ROOM, THREAD, {"n": 1})
+    (tmp_path / "latin1.json").write_bytes(b'{"messages": ["caf\xe9"]}')
+    (tmp_path / "a-directory.json").mkdir()
+
+    with caplog.at_level("WARNING"):
+        found = store.pending_approvals()
+
+    assert found == [(ROOM, THREAD, {"n": 1})]
+    for name in ("latin1.json", "a-directory.json"):
+        assert any(name in record.getMessage() for record in caplog.records)
