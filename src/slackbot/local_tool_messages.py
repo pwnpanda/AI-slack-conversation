@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from typing import Any
 
 from slackbot.local_llm_stream import ToolCall
@@ -29,6 +30,17 @@ def _command(arguments: Any) -> str | None:
 def _code_block(text: str) -> str:
     # A zero-width space between backticks keeps any text from closing the block early.
     return "```\n" + re.sub("`(?=`)", "`\u200b", text) + "\n```"
+
+
+def _visible(text: str) -> str:
+    """Escape invisible format characters (e.g. bidi overrides) so they cannot reorder text."""
+    return "".join(
+        f"\\u{ord(char):04x}" if unicodedata.category(char) == "Cf" else char for char in text
+    )
+
+
+def _approval_block(text: str) -> str:
+    return _code_block(_visible(text))
 
 
 def _scalar(value: Any) -> str:
@@ -64,14 +76,14 @@ def tool_result(text: str, is_error: bool) -> str:
 
 def _argument_blocks(raw: str, arguments: Any) -> list[str]:
     if arguments is _UNPARSEABLE:
-        return [_code_block(raw)]
+        return [_approval_block(raw)]
     command = _command(arguments)
     if command is None:
-        return [_code_block(json.dumps(arguments, ensure_ascii=False, indent=2))]
-    blocks = [_code_block(command)]
+        return [_approval_block(json.dumps(arguments, ensure_ascii=False, indent=2))]
+    blocks = [_approval_block(command)]
     rest = {key: value for key, value in arguments.items() if key not in ("command", "cwd")}
     if rest:
-        blocks.append(_code_block(json.dumps(rest, ensure_ascii=False, indent=2)))
+        blocks.append(_approval_block(json.dumps(rest, ensure_ascii=False, indent=2)))
     return blocks
 
 
@@ -85,7 +97,7 @@ def approval_request(call: ToolCall) -> str:
     header = [f"tool: {_scalar(call.name)}"]
     if _command(arguments) is not None and "cwd" in arguments:
         header.append(f"cwd: {_scalar(arguments['cwd'])}")
-    lines = ["🔐 approval needed", _code_block("\n".join(header))]
+    lines = ["🔐 approval needed", _approval_block("\n".join(header))]
     lines.extend(_argument_blocks(call.arguments, arguments))
     lines.append("reply `y` to run, `n` to refuse")
     return "\n".join(lines)

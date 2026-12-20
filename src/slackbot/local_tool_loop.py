@@ -79,6 +79,21 @@ class _Run:
     cancel_reason: str | None = None
 
 
+@dataclass
+class _ToolRecord:
+    """What happened to one call's ``run_tool`` so far, for interrupted rounds."""
+
+    started: bool = False
+    result: str | None = None
+
+    def interrupted(self, exc: BaseException) -> str:
+        if self.result is not None:
+            return self.result
+        if self.started:
+            return f"interrupted; may have run ({exc!r})"
+        return f"not run: interrupted ({exc!r})"
+
+
 @dataclass(frozen=True)
 class _CallOutcome:
     result: str
@@ -314,27 +329,32 @@ class ToolLoop:
     async def _tool_round(self, key: _Key, run: _Run, calls: list[ToolCall]) -> bool:
         """Answer every call of one round; return True when the model should go on.
 
-        If anything raises, every call still without a result gets ``not run: interrupted``
-        before the exception propagates, so the stored history stays valid.
+        If anything raises, every call still without a stored result gets its real result
+        (when the tool already returned) or an "interrupted" note before the exception
+        propagates, so the stored history stays valid and truthful.
         """
         answered = 0
+        record = _ToolRecord()
         try:
             stop: str | None = None
             end_loop = False
             for call in calls:
+                record = _ToolRecord()
                 if stop is None and run.cancel_reason is not None:
                     stop, end_loop = _cancelled_result(run.cancel_reason), True
                 if stop is not None:
                     result = stop
                 else:
-                    outcome = await self._handle_call(key, run, call)
+                    outcome = await self._handle_call(key, run, call, record)
                     result, stop = outcome.result, outcome.stop
                     end_loop = end_loop or outcome.end_loop
                 self._store_result(key, call, result)
                 answered += 1
         except BaseException as exc:
-            for call in calls[answered:]:
-                self._store_result(key, call, f"not run: interrupted ({exc!r})")
+            for call in calls[answered : answered + 1]:
+                self._store_result(key, call, record.interrupted(exc))
+            for call in calls[answered + 1 :]:
+                self._store_result(key, call, _ToolRecord().interrupted(exc))
             raise
         return self._store.exists(*key) and not end_loop and run.cancel_reason is None
 
@@ -344,15 +364,17 @@ class ToolLoop:
         message = {"role": "tool", "tool_call_id": call.id, "content": store_tool_result(result)}
         self._store.append_message(*key, message)
 
-    async def _handle_call(self, key: _Key, run: _Run, call: ToolCall) -> _CallOutcome:
+    async def _handle_call(
+        self, key: _Key, run: _Run, call: ToolCall, record: _ToolRecord
+    ) -> _CallOutcome:
         if not self._policy.needs_approval(call.name):
-            return _CallOutcome(await self._run_and_show(key, call))
+            return _CallOutcome(await self._run_and_show(key, call, record))
         if self._approver is None:
             await self._show(key, not_run(call, NO_APPROVER_RESULT))
             return _CallOutcome(NO_APPROVER_RESULT, stop=NO_APPROVER_RESULT)
         decision = await self._ask(key, run, call)
         if decision.kind == "run":
-            return _CallOutcome(await self._run_and_show(key, call))
+            return _CallOutcome(await self._run_and_show(key, call, record))
         if decision.kind == "cancel":
             await self._show(key, approval_cancelled(decision.reason))
             result = _cancelled_result(decision.reason)
@@ -386,12 +408,14 @@ class ToolLoop:
             if self._waiters.get(key) is waiter:
                 del self._waiters[key]
 
-    async def _run_and_show(self, key: _Key, call: ToolCall) -> str:
+    async def _run_and_show(self, key: _Key, call: ToolCall, record: _ToolRecord) -> str:
         await self._show(key, tool_line(call))
+        record.started = True
         try:
             text, is_error = await self._client.run_tool(call)
         except _CLIENT_ERRORS as exc:
             log.warning("local tool %s failed: %s", call.name, exc)
             text, is_error = f"tool error: {exc}", True
+        record.result = text
         await self._show(key, tool_result(text, is_error))
         return text

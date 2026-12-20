@@ -123,3 +123,16 @@ def test_approval_request_quotes_non_text_cwd() -> None:
     call = ToolCall("c1", "wsl_sudo_ask", json.dumps({"command": "ls", "cwd": ["a\nb"]}))
 
     assert 'cwd: ["a\\nb"]' in approval_request(call)
+
+
+def test_approval_request_escapes_bidi_controls() -> None:
+    arguments = {"command": "echo safe \u202e;moor- fr- mr", "cwd": "/tmp\u2066x", "n": "\u200b"}
+    call = ToolCall("c1", "wsl_sudo_ask\u202e", json.dumps(arguments))
+
+    text = approval_request(call)
+
+    assert "\u202e" not in text
+    assert "\u2066" not in text
+    assert "echo safe \\u202e;moor- fr- mr" in text
+    assert 'tool: "wsl_sudo_ask\\u202e"' in text
+    assert 'cwd: "/tmp\\u2066x"' in text

@@ -515,7 +515,7 @@ async def test_cancelled_during_run_tool_answers_every_call(tmp_path) -> None:
 
     assert task.cancelled()
     assert tool_messages(store) == {
-        "c1": "not run: interrupted (CancelledError())",
+        "c1": "interrupted; may have run (CancelledError())",
         "c2": "not run: interrupted (CancelledError())",
     }
     assert_every_call_answered_once(store)
@@ -531,3 +531,27 @@ async def test_delete_prunes_thread_state(tmp_path) -> None:
     assert manager._tools._locks == {}
     assert manager._tools._waiters == {}
     assert manager._tools._runs == {}
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_showing_result_keeps_real_result(tmp_path) -> None:
+    llama = FakeLlama(turns=[Turn("", [ask_call("c1"), auto_call("c2")])])
+    manager, _, matrix, store = make_manager(tmp_path, llama)
+    store.create("!room", "$root")
+    task = asyncio.create_task(manager.reply("!room", "$root", "Go", ROBIN))
+    await matrix.wait_post("🔐 approval needed")
+    posting, _ = _hold_posts(matrix, "```")
+
+    await manager.reply("!room", "$root", "y", ROBIN)
+    async with asyncio.timeout(WAIT_SECONDS):
+        await posting.wait()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert llama.ran == [ask_call("c1")]
+    assert tool_messages(store) == {
+        "c1": "tool output",
+        "c2": "not run: interrupted (CancelledError())",
+    }
+    assert_every_call_answered_once(store)
