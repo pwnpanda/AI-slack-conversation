@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from pathlib import Path
 
 from aiohttp import web
 from nio import AsyncClient, ReactionEvent, RoomMessageText, SyncResponse
@@ -17,6 +18,7 @@ from slackbot.local_chat import LocalChatManager
 from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_llm_client import LocalLlamaClient
 from slackbot.local_llm_proxy import LocalLlmProxy
+from slackbot.local_tool_policy import ToolPolicy
 from slackbot.logging_setup import configure as configure_logging
 from slackbot.matrix_commands import HELP_TEXT, MatrixCommandHandler, is_help_command
 from slackbot.matrix_io import MatrixIO, is_bridged_user_post
@@ -151,6 +153,8 @@ async def amain() -> None:
             ),
             store=LocalChatStore(cfg.local_llm.history_dir),
             matrix=matrix_io,
+            policy=ToolPolicy.load(Path(cfg.local_llm.tool_policy_path)),
+            approver=cfg.matrix_user_user_id,
         )
         log.info("local model Matrix chat enabled: %s", cfg.local_llm.base_url)
     actuator = ZellijActuator()
@@ -188,7 +192,9 @@ async def amain() -> None:
     # only once that first batch has been skipped.
     backlog_consumed = bool(stored_sync_token)
 
-    async def handle_thread_reply(room_id: str, thread_root: str, text: str, event_id: str) -> None:
+    async def handle_thread_reply(
+        room_id: str, thread_root: str, text: str, event_id: str, sender: str
+    ) -> None:
         if event_id in delivered_event_ids:
             return
         _remember_self_post(event_id)
@@ -202,7 +208,7 @@ async def amain() -> None:
             await matrix_io.post_in_thread(thread_root, HELP_TEXT, room_id=room_id)
             return
         if local_chat is not None and local_chat.is_conversation(room_id, thread_root):
-            local_chat.reply_background(room_id, thread_root, text)
+            local_chat.reply_background(room_id, thread_root, text, sender)
             return
         log.info(
             "thread reply received: room=%s thread_root=%s event_id=%s len=%d",
@@ -234,7 +240,7 @@ async def amain() -> None:
         thread_root = relates.get("event_id")
         if not thread_root:
             return
-        await handle_thread_reply(room.room_id, thread_root, text, event.event_id)
+        await handle_thread_reply(room.room_id, thread_root, text, event.event_id, event.sender)
 
     async def on_reaction(room, event) -> None:
         # 🗑️ on a thread's top-level message → delete the whole thread.

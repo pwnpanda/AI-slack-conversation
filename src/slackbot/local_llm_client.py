@@ -5,7 +5,7 @@ from __future__ import annotations
 import codecs
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiohttp
@@ -24,33 +24,6 @@ class LocalLlamaClient:
         self._api_key = api_key
         self._model = model
         self._timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=300)
-
-    async def stream_chat(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
-        payload = {
-            "model": self._model,
-            "messages": messages,
-            "stream": True,
-        }
-        async with (
-            aiohttp.ClientSession(timeout=self._timeout) as session,
-            session.post(
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            ) as response,
-        ):
-            await self._raise_for_status(response, "stream local chat")
-            async for raw_line in response.content:
-                line = raw_line.decode("utf-8").strip()
-                if not line.startswith("data: "):
-                    continue
-                data = line.removeprefix("data: ")
-                if data == "[DONE]":
-                    return
-                chunk = json.loads(data)
-                content = chunk["choices"][0]["delta"].get("content")
-                if content:
-                    yield str(content)
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """Return the function definitions of the tools llama-server offers."""
