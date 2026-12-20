@@ -285,7 +285,7 @@ async def amain() -> None:
     await http_site.start()
     log.info("http event endpoint listening on 127.0.0.1:%d", cfg.port)
     if local_chat is not None and cfg.local_llm.base_url is not None:
-        local_proxy = LocalLlmProxy(cfg.local_llm.base_url, local_chat, default_room)
+        local_proxy = LocalLlmProxy(cfg.local_llm.base_url, local_chat.web_mirror, default_room)
         local_proxy_runner = web.AppRunner(local_proxy.make_app())
         await local_proxy_runner.setup()
         local_proxy_site = web.TCPSite(

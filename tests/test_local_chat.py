@@ -44,24 +44,29 @@ async def test_web_mirror_creates_continuable_matrix_thread(tmp_path) -> None:
         {"role": "user", "content": "Browser prompt"},
     ]
 
-    thread_root, response_event = await manager.start_web_mirror(
+    thread_root, response_event = await manager.web_mirror.start_web_mirror(
         "!room",
-        "Browser prompt",
         history,
         "browser-conversation",
     )
-    await manager.update_web_mirror("!room", response_event, "Browser")
-    await manager.finish_web_mirror(
+    await manager.web_mirror.update_web_mirror("!room", response_event, "Browser")
+    await manager.web_mirror.finish_web_mirror(
         "!room",
         thread_root,
         response_event,
-        "Browser answer",
+        history,
+        {"role": "assistant", "content": "Browser answer"},
     )
 
     assert matrix.posts[0][1] == "🟢 Local: New Chat  ·  llama.cpp Web UI"
     assert matrix.top_level_user_flags == [False]
-    assert matrix.posts[1] == (thread_root, "Browser prompt", "!room")
-    assert matrix.user_posts == ["Browser prompt"]
+    assert matrix.texts(thread_root)[1:] == [
+        "Earlier question",
+        "Earlier answer",
+        "Browser prompt",
+        "…",
+    ]
+    assert matrix.user_posts == ["Earlier question", "Browser prompt"]
     assert matrix.edits[0] == (
         thread_root,
         "🟢 Local: Earlier question  ·  llama.cpp Web UI",
@@ -75,16 +80,15 @@ async def test_web_mirror_creates_continuable_matrix_thread(tmp_path) -> None:
 
     next_history = [*history, {"role": "assistant", "content": "Browser answer"}]
     next_history.append({"role": "user", "content": "Follow-up"})
-    reused_root, _ = await manager.start_web_mirror(
+    reused_root, _ = await manager.web_mirror.start_web_mirror(
         "!room",
-        "Follow-up",
         next_history,
         "browser-conversation",
     )
 
     assert reused_root == thread_root
     assert matrix.posts[-2] == (thread_root, "Follow-up", "!room")
-    assert matrix.user_posts == ["Browser prompt", "Follow-up"]
+    assert matrix.user_posts == ["Earlier question", "Browser prompt", "Follow-up"]
 
 
 def test_delete_removes_persisted_conversation(tmp_path) -> None:

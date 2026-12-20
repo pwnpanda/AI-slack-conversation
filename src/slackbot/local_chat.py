@@ -7,29 +7,12 @@ import logging
 from collections.abc import Coroutine
 from typing import Any, Protocol
 
-from slackbot.events import top_level_text
 from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_tool_loop import ToolClient, ToolLoop
 from slackbot.local_tool_policy import ToolPolicy
+from slackbot.local_web_mirror import WebMirror
 
 log = logging.getLogger(__name__)
-
-_WEB_PLACEHOLDER_NAME = "New Chat"
-_WEB_SOURCE = "llama.cpp Web UI"
-_WEB_TITLE_MAX_CHARS = 120
-
-
-def _web_title(history: list[dict[str, str]]) -> str:
-    for message in history:
-        if message["role"] != "user":
-            continue
-        for line in message["content"].splitlines():
-            if line.strip():
-                title = line.strip()
-                if len(title) <= _WEB_TITLE_MAX_CHARS:
-                    return title
-                return title[: _WEB_TITLE_MAX_CHARS - 1] + "…"
-    return ""
 
 
 class _MatrixProto(Protocol):
@@ -71,6 +54,7 @@ class LocalChatManager:
         self._matrix = matrix
         self._tools = ToolLoop(client, store, matrix, policy, approver, edit_interval_seconds)
         self._response_tasks: set[asyncio.Task[None]] = set()
+        self.web_mirror = WebMirror(store, matrix, self.cancel_activity)
 
     def is_conversation(self, room_id: str, thread_root: str) -> bool:
         return self._store.exists(room_id, thread_root)
@@ -97,68 +81,6 @@ class LocalChatManager:
     async def cancel_stale_approvals(self) -> None:
         """Cancel every persisted approval left over from a previous bot process."""
         await self._tools.cancel_stale_approvals()
-
-    async def start_web_mirror(
-        self,
-        room_id: str,
-        prompt: str,
-        history: list[dict[str, str]],
-        conversation_id: str | None,
-    ) -> tuple[str, str]:
-        target = self._store.web_thread(conversation_id) if conversation_id else None
-        if target is not None and target[0] == room_id:
-            thread_root = target[1]
-        else:
-            thread_root = await self._matrix.post_top_level(
-                top_level_text(
-                    _WEB_PLACEHOLDER_NAME,
-                    _WEB_SOURCE,
-                    "active",
-                    "local",
-                ),
-                room_id=room_id,
-            )
-            if conversation_id:
-                self._store.save_web_thread(conversation_id, room_id, thread_root)
-        title = _web_title(history)
-        if title:
-            await self._matrix.edit_top_level(
-                thread_root,
-                top_level_text(title, _WEB_SOURCE, "active", "local"),
-                room_id=room_id,
-            )
-        await self._matrix.post_in_thread(
-            thread_root,
-            prompt,
-            room_id=room_id,
-            as_user=True,
-        )
-        self._store.replace_messages(room_id, thread_root, history)
-        response_event = await self._matrix.post_in_thread(
-            thread_root,
-            "…",
-            room_id=room_id,
-        )
-        return thread_root, response_event
-
-    async def update_web_mirror(
-        self,
-        room_id: str,
-        response_event: str,
-        answer: str,
-    ) -> None:
-        await self._matrix.edit_top_level(response_event, answer, room_id=room_id)
-
-    async def finish_web_mirror(
-        self,
-        room_id: str,
-        thread_root: str,
-        response_event: str,
-        answer: str,
-    ) -> None:
-        answer = answer.strip() or "❌ Local model returned an empty response."
-        await self.update_web_mirror(room_id, response_event, answer)
-        self._store.append_message(room_id, thread_root, {"role": "assistant", "content": answer})
 
     async def shutdown(self) -> None:
         for task in self._response_tasks:

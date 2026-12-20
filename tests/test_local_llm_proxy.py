@@ -1,28 +1,31 @@
 import asyncio
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from slackbot.local_llm_proxy import LocalLlmProxy
+from tests.local_llm_fakes import ROBIN, Turn, ask_call, finish, make_manager
 
 
 @dataclass
 class FakeMirror:
-    starts: list[tuple[str, str, list[dict[str, str]], str | None]] = field(default_factory=list)
+    starts: list[tuple[str, list[dict[str, Any]], str | None]] = field(default_factory=list)
     updates: list[tuple[str, str, str]] = field(default_factory=list)
-    finishes: list[tuple[str, str, str, str]] = field(default_factory=list)
+    finishes: list[tuple[str, str, str, list[dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=list
+    )
 
     async def start_web_mirror(
         self,
         room_id: str,
-        prompt: str,
-        history: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         conversation_id: str | None,
     ) -> tuple[str, str]:
-        self.starts.append((room_id, prompt, history, conversation_id))
+        self.starts.append((room_id, messages, conversation_id))
         return "$root", "$response"
 
     async def update_web_mirror(
@@ -38,9 +41,10 @@ class FakeMirror:
         room_id: str,
         thread_root: str,
         response_event: str,
-        answer: str,
+        messages: list[dict[str, Any]],
+        reply: dict[str, Any],
     ) -> None:
-        self.finishes.append((room_id, thread_root, response_event, answer))
+        self.finishes.append((room_id, thread_root, response_event, messages, reply))
 
 
 async def _proxy_client(aiohttp_server, mirror: FakeMirror) -> TestClient:
@@ -97,12 +101,20 @@ async def test_browser_stream_is_forwarded_and_mirrored(aiohttp_server) -> None:
 
     assert response.status == 200
     assert "data: [DONE]" in body
-    assert mirror.starts == [("!room", "new", payload["messages"], "browser-conversation")]
-    assert mirror.finishes == [("!room", "$root", "$response", "one two")]
+    assert mirror.starts == [("!room", payload["messages"], "browser-conversation")]
+    assert mirror.finishes == [
+        (
+            "!room",
+            "$root",
+            "$response",
+            payload["messages"],
+            {"role": "assistant", "content": "one two"},
+        )
+    ]
 
 
 @pytest.mark.asyncio
-async def test_api_request_without_browser_headers_is_not_mirrored(aiohttp_server) -> None:
+async def test_non_browser_request_not_mirrored(aiohttp_server) -> None:
     mirror = FakeMirror()
     client = await _proxy_client(aiohttp_server, mirror)
     try:
@@ -185,4 +197,181 @@ async def test_multibyte_character_split_across_chunks_arrives_intact(aiohttp_se
     finally:
         await client.close()
 
-    assert mirror.finishes[0][3] == "caf\u00e9 \U0001f600"
+    assert mirror.finishes[0][4]["content"] == "caf\u00e9 \U0001f600"
+
+
+BROWSER_HEADERS = {"Sec-Fetch-Site": "same-origin", "X-Conversation-Id": "conv-1::model"}
+PROMPT = {"role": "user", "content": "list files"}
+CALL = {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+        {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "exec_shell_command", "arguments": '{"command": "ls"}'},
+        }
+    ],
+}
+RESULT = {"role": "tool", "tool_call_id": "c1", "content": "a.txt"}
+
+
+def _sse(deltas: list[dict[str, Any]]) -> bytes:
+    lines = [f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n" for delta in deltas]
+    return ("".join(lines) + "data: [DONE]\n\n").encode()
+
+
+@dataclass
+class ScriptedBackend:
+    """Answers each completion with the next scripted delta list, or an HTTP error code."""
+
+    replies: list[list[dict[str, Any]] | int] = field(default_factory=list)
+
+    async def completion(self, request: web.Request) -> web.StreamResponse:
+        await request.read()
+        reply = self.replies.pop(0)
+        if isinstance(reply, int):
+            return web.Response(status=reply, text="backend failed")
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(_sse(reply))
+        return response
+
+
+async def _manager_proxy(aiohttp_server, tmp_path, backend: ScriptedBackend):
+    manager, llama, matrix, store = make_manager(tmp_path)
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", backend.completion)
+    backend_server = await aiohttp_server(app)
+    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), manager.web_mirror, "!room")
+    client = TestClient(TestServer(proxy.make_app()))
+    await client.start_server()
+    return client, manager, llama, matrix, store
+
+
+async def _browser_post(client: TestClient, messages: list[dict[str, Any]]) -> int:
+    response = await client.post(
+        "/v1/chat/completions",
+        headers=BROWSER_HEADERS,
+        json={"messages": messages, "stream": True},
+    )
+    await response.read()
+    return response.status
+
+
+def _thread_root(store) -> str:
+    target = store.web_thread("conv-1::model")
+    assert target is not None
+    return target[1]
+
+
+@pytest.mark.asyncio
+async def test_browser_tool_round_mirrors_each_step_once(aiohttp_server, tmp_path) -> None:
+    tool_delta = {
+        "tool_calls": [{"index": 0, "id": "c1", "function": CALL["tool_calls"][0]["function"]}]
+    }
+    backend = ScriptedBackend([[tool_delta], [{"content": "Found a.txt"}]])
+    client, _, _, matrix, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [PROMPT])
+        await _browser_post(client, [PROMPT, CALL, RESULT])
+    finally:
+        await client.close()
+
+    root = _thread_root(store)
+    assert matrix.texts(root)[1:] == ["list files", "…", "```\na.txt\n```", "…"]
+    assert matrix.user_posts == ["list files"]
+    placeholders = [event for event, text, _ in matrix.edits if text.startswith("🔧")]
+    assert len(placeholders) == 1
+    assert matrix.edits[-1][1] == "Found a.txt"
+    assert any(text == "🔧 exec_shell_command · ls" for _, text, _ in matrix.edits)
+    final = [PROMPT, CALL, RESULT, {"role": "assistant", "content": "Found a.txt"}]
+    assert store.browser_snapshot("!room", root) == final
+    assert store.load("!room", root).messages == final
+
+
+@pytest.mark.asyncio
+async def test_browser_prompt_is_posted_as_robin(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "ok"}]])
+    client, _, _, matrix, _ = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [{"role": "user", "content": "y"}])
+    finally:
+        await client.close()
+
+    assert matrix.user_posts == ["y"]
+
+
+@pytest.mark.asyncio
+async def test_browser_regenerate_posts_changed_note(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "first"}], [{"content": "second"}]])
+    client, _, _, matrix, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [PROMPT])
+        await _browser_post(client, [PROMPT])
+    finally:
+        await client.close()
+
+    root = _thread_root(store)
+    assert matrix.texts(root)[1:] == ["list files", "…", "↩️ changed in the browser", "…"]
+    assert store.load("!room", root).messages == [
+        PROMPT,
+        {"role": "assistant", "content": "second"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_upstream_keeps_previous_snapshot(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "first"}], 500])
+    client, _, _, _, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [PROMPT])
+        status = await _browser_post(
+            client,
+            [
+                PROMPT,
+                {"role": "assistant", "content": "first"},
+                {"role": "user", "content": "more"},
+            ],
+        )
+    finally:
+        await client.close()
+
+    assert status == 500
+    root = _thread_root(store)
+    assert store.browser_snapshot("!room", root) == [
+        PROMPT,
+        {"role": "assistant", "content": "first"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_browser_request_cancels_matrix_activity(aiohttp_server, tmp_path) -> None:
+    backend = ScriptedBackend([[{"content": "first"}], [{"content": "browser answer"}]])
+    client, manager, llama, matrix, store = await _manager_proxy(aiohttp_server, tmp_path, backend)
+    try:
+        await _browser_post(client, [PROMPT])
+        root = _thread_root(store)
+        llama.turns = [Turn(calls=[ask_call("c9")]), Turn("after")]
+        pending = asyncio.create_task(manager.reply("!room", root, "update please", ROBIN))
+        await matrix.wait_post("🔐", thread_root=root)
+
+        posts_before = len(matrix.posts)
+        cancelled_at: list[int] = []
+        mirror = manager.web_mirror
+        real_cancel = mirror._cancel_activity
+
+        def spy(room_id: str, thread_root: str, reason: str) -> None:
+            cancelled_at.append(len(matrix.posts))
+            real_cancel(room_id, thread_root, reason)
+
+        mirror._cancel_activity = spy
+        await _browser_post(client, [PROMPT, {"role": "assistant", "content": "first"}, PROMPT])
+        await finish(pending)
+        await manager.reply("!room", root, "y", ROBIN)
+    finally:
+        await client.close()
+
+    assert cancelled_at == [posts_before]
+    assert llama.ran == []
+    assert any("cancelled (continued in the browser)" in text for text in matrix.texts(root))

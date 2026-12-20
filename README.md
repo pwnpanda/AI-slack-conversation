@@ -132,9 +132,13 @@ For the local model, send `/local <prompt>` as a top-level message. Continue the
 replying inside its thread. Responses stream through Matrix edits. History is kept on disk.
 
 The llama.cpp web interface remains available at `http://127.0.0.1:9321`. Browser conversations
-are mirrored automatically: each browser conversation maps to a Matrix thread containing its
-prompts and streamed responses. The browser's supplied history is persisted with that thread, so
-a reply in Matrix can continue the conversation. Non-browser API requests are not mirrored unless
+are mirrored automatically: each browser conversation (identified by the web UI's
+`X-Conversation-Id` header) maps to a Matrix thread containing its prompts, tool calls, tool
+results and streamed responses. Each request is compared with the last browser history the thread
+saw, so only new messages are posted; a regenerated answer or an edited earlier message is marked
+with `↩️ changed in the browser`. A browser request cancels any pending approval or running tool
+loop in that thread. The browser's history is persisted with the thread, so a reply in Matrix can
+continue the conversation. Non-browser API requests are not mirrored unless
 they include `X-Matrix-Mirror: true`.
 
 Web thread headers use the same convention as agent sessions:

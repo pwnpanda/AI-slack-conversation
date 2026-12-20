@@ -7,6 +7,7 @@ import codecs
 import json
 import logging
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import aiohttp
@@ -33,8 +34,7 @@ class _MirrorProto(Protocol):
     async def start_web_mirror(
         self,
         room_id: str,
-        prompt: str,
-        history: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         conversation_id: str | None,
     ) -> tuple[str, str] | None: ...
 
@@ -50,8 +50,16 @@ class _MirrorProto(Protocol):
         room_id: str,
         thread_root: str,
         response_event: str,
-        answer: str,
+        messages: list[dict[str, Any]],
+        reply: dict[str, Any],
     ) -> None: ...
+
+
+@dataclass(frozen=True)
+class _Mirror:
+    thread_root: str
+    response_event: str
+    messages: list[dict[str, Any]]
 
 
 class LocalLlmProxy:
@@ -92,38 +100,35 @@ class LocalLlmProxy:
             data=body,
             allow_redirects=False,
         ) as backend:
-            mirror_input = _mirror_input(request, body)
-            if backend.status >= 400 or mirror_input is None:
+            messages = _mirror_messages(request, body)
+            if backend.status // 100 != 2 or messages is None:
                 return await _copy_response(request, backend)
-            history, prompt, conversation_id = mirror_input
-            mirror_ids = await self._start_mirror(prompt, history, conversation_id)
+            conversation_id = request.headers.get("X-Conversation-Id") or None
+            mirror = await self._start_mirror(messages, conversation_id)
             content_type = backend.headers.get("Content-Type", "")
             if content_type.startswith("text/event-stream"):
-                return await self._stream_response(request, backend, mirror_ids)
-            return await self._buffered_response(request, backend, mirror_ids)
+                return await self._stream_response(request, backend, mirror)
+            return await self._buffered_response(request, backend, mirror)
 
     async def _start_mirror(
         self,
-        prompt: str,
-        history: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         conversation_id: str | None,
-    ) -> tuple[str, str] | None:
+    ) -> _Mirror | None:
         try:
-            return await self._mirror.start_web_mirror(
-                self._room_id,
-                prompt,
-                history,
-                conversation_id,
-            )
+            ids = await self._mirror.start_web_mirror(self._room_id, messages, conversation_id)
         except Exception:
             log.exception("failed to start web UI Matrix mirror")
             return None
+        if ids is None:
+            return None
+        return _Mirror(thread_root=ids[0], response_event=ids[1], messages=messages)
 
     async def _stream_response(
         self,
         request: web.Request,
         backend: aiohttp.ClientResponse,
-        mirror_ids: tuple[str, str] | None,
+        mirror: _Mirror | None,
     ) -> web.StreamResponse:
         response = web.StreamResponse(
             status=backend.status,
@@ -138,24 +143,23 @@ class LocalLlmProxy:
             await response.write(chunk)
             additions = stream.feed(decoder.decode(chunk))
             now = asyncio.get_running_loop().time()
-            if mirror_ids is not None and additions and now - last_edit >= 0.75:
-                await self._update_mirror(mirror_ids[1], stream.content)
+            if mirror is not None and additions and now - last_edit >= 0.75:
+                await self._update_mirror(mirror.response_event, stream.content)
                 last_edit = now
         await response.write_eof()
-        if mirror_ids is not None:
-            await self._finish_mirror(mirror_ids, stream.content)
+        if mirror is not None:
+            await self._finish_mirror(mirror, stream.assistant_message())
         return response
 
     async def _buffered_response(
         self,
         request: web.Request,
         backend: aiohttp.ClientResponse,
-        mirror_ids: tuple[str, str] | None,
+        mirror: _Mirror | None,
     ) -> web.Response:
         body = await backend.read()
-        if mirror_ids is not None:
-            answer = _json_answer(body)
-            await self._finish_mirror(mirror_ids, answer)
+        if mirror is not None:
+            await self._finish_mirror(mirror, _json_reply(body))
         return web.Response(
             body=body,
             status=backend.status,
@@ -169,13 +173,14 @@ class LocalLlmProxy:
         except Exception:
             log.exception("failed to update web UI Matrix mirror")
 
-    async def _finish_mirror(self, mirror_ids: tuple[str, str], answer: str) -> None:
+    async def _finish_mirror(self, mirror: _Mirror, reply: dict[str, Any]) -> None:
         try:
             await self._mirror.finish_web_mirror(
                 self._room_id,
-                mirror_ids[0],
-                mirror_ids[1],
-                answer,
+                mirror.thread_root,
+                mirror.response_event,
+                mirror.messages,
+                reply,
             )
         except Exception:
             log.exception("failed to finish web UI Matrix mirror")
@@ -218,10 +223,8 @@ async def _copy_response(
     )
 
 
-def _mirror_input(
-    request: web.Request,
-    body: bytes,
-) -> tuple[list[dict[str, str]], str, str | None] | None:
+def _mirror_messages(request: web.Request, body: bytes) -> list[dict[str, Any]] | None:
+    """Return the chat messages of a browser completion request that has a user message."""
     if request.method != "POST" or request.path.rstrip("/") != "/v1/chat/completions":
         return None
     if not _is_browser_request(request):
@@ -230,17 +233,12 @@ def _mirror_input(
         payload = json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         return None
-    messages = payload.get("messages")
-    if not isinstance(messages, list):
+    messages = [message for message in payload["messages"] if isinstance(message, dict)]
+    if not any(message.get("role") == "user" for message in messages):
         return None
-    history = _text_history(messages)
-    conversation_id = request.headers.get("X-Conversation-Id") or None
-    for message in reversed(history):
-        if message["role"] == "user":
-            return history, message["content"], conversation_id
-    return None
+    return messages
 
 
 def _is_browser_request(request: web.Request) -> bool:
@@ -252,37 +250,11 @@ def _is_browser_request(request: web.Request) -> bool:
     )
 
 
-def _text_history(messages: list[Any]) -> list[dict[str, str]]:
-    history: list[dict[str, str]] = []
-    for message in messages:
-        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
-            continue
-        content = _text_content(message.get("content"))
-        if content:
-            history.append({"role": message["role"], "content": content})
-    return history
-
-
-def _text_content(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts: list[str] = []
-    for part in content:
-        if (
-            isinstance(part, dict)
-            and part.get("type") == "text"
-            and isinstance(part.get("text"), str)
-        ):
-            parts.append(part["text"])
-    return "\n".join(parts)
-
-
-def _json_answer(body: bytes) -> str:
+def _json_reply(body: bytes) -> dict[str, Any]:
     try:
-        payload = json.loads(body)
-        content = payload["choices"][0]["message"]["content"]
+        message = json.loads(body)["choices"][0]["message"]
     except (KeyError, IndexError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
-        return ""
-    return content if isinstance(content, str) else ""
+        message = None
+    if not isinstance(message, dict):
+        return {"role": "assistant", "content": ""}
+    return message
