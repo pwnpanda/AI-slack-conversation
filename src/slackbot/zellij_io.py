@@ -58,9 +58,11 @@ class ZellijActuator:
         command_argv: tuple[str, ...] | list[str],
         initial_text: str,
         delay_seconds: float,
+        *,
+        cwd: str | None = None,
     ) -> None:
-        """Open a new pane in the home folder running *command_argv*, then type
-        *initial_text* + Enter.
+        """Open a new pane in *cwd* (default: the home folder) running
+        *command_argv*, then type *initial_text* + Enter.
 
         zellij reports new-pane as successful even when the command cannot
         start (e.g. not on the zellij server's PATH), so after delay_seconds
@@ -89,7 +91,7 @@ class ZellijActuator:
             # Without --cwd zellij inherits the focused pane's folder, which is
             # arbitrary from the bot's point of view.
             pane_id = await self._zellij(
-                session, "action", "new-pane", "--cwd", str(Path.home()), "--", *command_argv
+                session, "action", "new-pane", "--cwd", cwd or str(Path.home()), "--", *command_argv
             )
             await asyncio.sleep(delay_seconds)
             await self._raise_if_pane_exited(session, pane_id.strip(), command_argv)

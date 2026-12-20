@@ -259,6 +259,9 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
+- `/resume <name>` reopens a Claude session the registry knows by session id, in that
+  session's own folder, so its Matrix thread re-binds; unknown names fall back to
+  `claude --resume <name>` from the home folder
 - `/new`, `/newCodex` and `/resume` reply `❌ Failed to spawn …` instead of ✅ when the agent
   command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
@@ -344,6 +347,13 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder. | 2026-12-20 |
+| `local-llm-response-debug` | Traced the unanswered 09:32 Matrix reply in the `local-llm` Claude thread to a stale Zellij pane and PID; the bot acknowledged delivery without a transcript prompt. | 2026-12-20 |
+| `heatpump-ha-codex` | Installed and debugged SmartIR for the Toshiba heat pump, normalized the learned BroadLink commands, and added paired 24/26 °C normal and High Power scripts and dashboard buttons. | 2026-12-17 |
+| `ConvoAnalysis` (pane 21) | A reused Zellij pane id rebound a `/new heatpump-HA` spawn to the 3-month-old ConvoAnalysis thread; limited pane-based auto-recovery to predecessors active in the last 6 h, kept this debugging session on ConvoAnalysis, renamed the Codex pane to `heatpump-HA-codex`, and spawned a fresh `heatpump-HA` Claude pane; fixed `/newCodex` (absolute `SLACKBOT_NEW_CODEX_PANE_COMMAND`) and Matrix replies never submitting in Codex (pause before Enter to clear its 120 ms paste window), made a failed pane spawn reply ❌ instead of ✅, and started new panes in the home folder. | 2026-12-16 |
+| `monster-desktop-chat-debug` | Diagnosed failed `/newCodex` spawning, stale-pane thread rebinding, and Codex instruction leakage in the Monster-Desktop Matrix room. | 2026-12-16 |
+| `deploy-latest-ai-chatbot` | Pulled `ai-zellij-session` through `ebcdbb0`, synced dependencies, installed current systemd/bootstrap files, restarted the Matrix bot, and verified `/healthz`. | 2026-12-02 |
+| `gemini-cli-fix` | Reinstalled stale May-25 Gemini bridge hooks via `hooks/install-gemini.sh` so Gemini sessions mirror into Matrix again. | 2026-11-21 |
 | `ai-chatbot-codex` | Added `/newCodex` for named Codex panes and exposed `$HOME/bin` to the dedicated `ai` Zellij session. | 2026-11-08 |
 | `ai-chatbot` | Added per-host Matrix rooms (hostname-named, auto-provisioned, all providers) with `Provider: topic · cwd` labels, and thread deletion via 🗑️ reaction or `/del` (redacts root + all descendants, clears the registry binding). Froze `main` as a stale baseline; `ai-zellij-session` is the living branch. | 2026-09-05 |
 | `matrix-thread-replies` | Fixed direct prompt/response hook fallback so Codex assistant replies mirror into the bound Matrix thread when transcript tailing is unavailable. | 2026-06-08 |

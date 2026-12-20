@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 from typing import Protocol
 
 from slackbot.registry import Registry
@@ -61,6 +62,8 @@ class _ActuatorProto(Protocol):
         command_argv: tuple[str, ...] | list[str],
         initial_text: str,
         delay_seconds: float,
+        *,
+        cwd: str | None = None,
     ) -> None: ...
 
 
@@ -189,23 +192,23 @@ class MatrixCommandHandler:
         await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
 
     async def _handle_resume(self, room_id: str, name: str, msg_ts: str) -> None:
-        """Spawn a CC pane with `claude --resume <name>`.
+        """Spawn a CC pane resuming the named session.
 
-        Unlike /new, no /rn is typed afterwards — CC's own SessionStart
-        hook fires with the resumed session_id, and the existing registry
-        row (if any) is found by sid, so the Matrix thread re-binds
-        automatically. If the session name isn't already in the registry,
-        CC will still resume by name via the user's shell wrapper
-        (auto-resume.sh resolves names to ids); the bot just won't have
-        a prior thread to attach to until /rn fires.
+        `claude --resume <name>` only searches the sessions of the folder it
+        runs in, and new panes open in the home folder. So a Claude session
+        the registry knows is resumed by id from its own folder; CC's
+        SessionStart hook then re-binds the existing Matrix thread by sid.
+        An unknown name falls back to `--resume <name>` from the home folder.
         """
         await self._matrix.react(msg_ts, "hourglass_flowing_sand", room_id=room_id)
+        resume_target, cwd = self._resume_target(name, room_id)
         try:
             await self._actuator.spawn_pane_with_command(
                 session=self._zellij_session,
-                command_argv=(*self._new_pane_command, "--resume", name),
+                command_argv=(*self._new_pane_command, "--resume", resume_target),
                 initial_text="",
                 delay_seconds=self._new_pane_delay_seconds,
+                cwd=cwd,
             )
         except Exception as exc:
             log.exception("spawn_pane_with_command failed for /resume %s", name)
@@ -216,3 +219,10 @@ class MatrixCommandHandler:
             )
             return
         await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
+
+    def _resume_target(self, name: str, room_id: str) -> tuple[str, str | None]:
+        """Return (what to pass to --resume, folder to open the pane in)."""
+        sess = self._reg.get_session_by_name(name, room_id) or self._reg.get_session_by_name(name)
+        if sess is None or sess.agent != "claude" or not Path(sess.cwd).is_dir():
+            return name, None
+        return sess.cc_session_id, sess.cwd

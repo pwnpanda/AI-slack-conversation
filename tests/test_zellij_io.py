@@ -244,3 +244,25 @@ async def test_spawn_types_initial_text_when_pane_command_keeps_running(
         "--session ai action write-chars rn x",
         "--session ai action write 13",
     ]
+
+
+@pytest.mark.asyncio
+async def test_spawn_opens_pane_in_the_requested_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "calls.log"
+    _make_spawning_zellij(bin_dir, log_file, exited=False)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    await ZellijActuator().spawn_pane_with_command(
+        session="ai",
+        command_argv=("claude", "--resume", "sid"),
+        initial_text="",
+        delay_seconds=0,
+        cwd="/srv/project",
+    )
+    assert log_file.read_text().splitlines() == [
+        "--session ai action new-pane --cwd /srv/project -- claude --resume sid",
+    ]

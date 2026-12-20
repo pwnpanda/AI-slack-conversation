@@ -27,7 +27,7 @@ class _FakeActuator:
     raise_on_spawn: Exception | None = None
 
     async def spawn_pane_with_command(
-        self, session, command_argv, initial_text, delay_seconds
+        self, session, command_argv, initial_text, delay_seconds, *, cwd=None
     ) -> None:
         self.spawns.append(
             {
@@ -35,6 +35,7 @@ class _FakeActuator:
                 "command_argv": tuple(command_argv),
                 "initial_text": initial_text,
                 "delay_seconds": delay_seconds,
+                "cwd": cwd,
             }
         )
         if self.raise_on_spawn is not None:
@@ -102,6 +103,7 @@ async def test_new_codex_spawns_pane_and_types_rn_when_name_free(tmp_db_path: st
             "command_argv": ("codex",),
             "initial_text": "rn audit",
             "delay_seconds": 0.01,
+            "cwd": None,
         }
     ]
     assert ("$CODEX1:server", "hourglass_flowing_sand", "!codex:server") in matrix.reactions
@@ -231,6 +233,57 @@ async def test_resume_spawns_pane_with_resume_flag(tmp_db_path: str) -> None:
     emojis = [r[1] for r in matrix.reactions if r[0] == "$M1"]
     assert "hourglass_flowing_sand" in emojis
     assert "white_check_mark" in emojis
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_resume_known_session_opens_in_its_folder_by_id(tmp_db_path: str, tmp_path) -> None:
+    """`claude --resume <name>` only searches the current folder's sessions,
+    so a session from another folder must be resumed by id from its own cwd."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    project = tmp_path / "proj"
+    project.mkdir()
+    reg.upsert_session("sid-local", str(project), None, None, matrix_room_id="!claude:s")
+    reg.set_name("sid-local", "local-llm")
+    actuator = _FakeActuator()
+    cmd = _handler(reg, _FakeMatrix(), actuator)
+    await cmd.maybe_handle(room_id="!claude:s", text="/resume local-llm", msg_ts="$M3")
+    spawn = actuator.spawns[0]
+    assert spawn["command_argv"][-2:] == ("--resume", "sid-local")
+    assert spawn["cwd"] == str(project)
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_resume_known_session_with_missing_folder_falls_back_to_name(
+    tmp_db_path: str, tmp_path
+) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("sid-gone", str(tmp_path / "gone"), None, None, matrix_room_id="!claude:s")
+    reg.set_name("sid-gone", "old")
+    actuator = _FakeActuator()
+    cmd = _handler(reg, _FakeMatrix(), actuator)
+    await cmd.maybe_handle(room_id="!claude:s", text="/resume old", msg_ts="$M4")
+    spawn = actuator.spawns[0]
+    assert spawn["command_argv"][-2:] == ("--resume", "old")
+    assert spawn["cwd"] is None
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_resume_ignores_non_claude_session_with_that_name(tmp_db_path: str, tmp_path) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session(
+        "sid-codex", str(tmp_path), None, None, agent="codex", matrix_room_id="!claude:s"
+    )
+    reg.set_name("sid-codex", "shared")
+    actuator = _FakeActuator()
+    cmd = _handler(reg, _FakeMatrix(), actuator)
+    await cmd.maybe_handle(room_id="!claude:s", text="/resume shared", msg_ts="$M5")
+    assert actuator.spawns[0]["command_argv"][-2:] == ("--resume", "shared")
     reg.close()
 
 
