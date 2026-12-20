@@ -7,6 +7,7 @@ import shlex
 import socket
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 
 @dataclass(frozen=True)
@@ -83,9 +84,47 @@ def _default_tool_policy_path() -> str:
     return str(Path(config_home) / "claude-slack-bot" / "local-llm-tools.json")
 
 
+_WINDOWS_HOST_NAME = "windows-host"
+
+
+def _default_gateway(route_file: Path) -> str:
+    """Return the IPv4 default gateway from a /proc/net/route style file."""
+    for line in route_file.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if len(fields) > 2 and fields[1] == "00000000":
+            octets = bytes.fromhex(fields[2])[::-1]
+            return ".".join(str(octet) for octet in octets)
+    raise RuntimeError(
+        f"No default route in {route_file}; cannot resolve '{_WINDOWS_HOST_NAME}'. "
+        "Set LOCAL_LLM_BASE_URL to the Windows host's IP address instead."
+    )
+
+
+def resolve_windows_host(url: str, route_file: Path = Path("/proc/net/route")) -> str:
+    """Replace the host ``windows-host`` in *url* with the WSL default gateway.
+
+    WSL2 in NAT mode reaches Windows at its default gateway, which changes on
+    every boot. URLs with any other host are returned unchanged.
+
+    Raises:
+        RuntimeError: If the host is ``windows-host`` and no default route exists.
+    """
+    parts = urlsplit(url)
+    if parts.hostname != _WINDOWS_HOST_NAME:
+        return url
+    gateway = _default_gateway(route_file)
+    netloc = gateway if parts.port is None else f"{gateway}:{parts.port}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+def _local_llm_base_url() -> str | None:
+    base_url = os.environ.get("LOCAL_LLM_BASE_URL") or None
+    return resolve_windows_host(base_url) if base_url else None
+
+
 def _local_llm_config() -> LocalLlmConfig:
     return LocalLlmConfig(
-        base_url=os.environ.get("LOCAL_LLM_BASE_URL") or None,
+        base_url=_local_llm_base_url(),
         api_key=os.environ.get("LLAMA_API_KEY") or None,
         model=os.environ.get("LOCAL_LLM_MODEL", "qwen4-35b-a3b"),
         history_dir=os.environ.get("LOCAL_LLM_HISTORY_DIR") or _default_local_history_dir(),
@@ -111,6 +150,16 @@ def _pane_command(env_name: str, default: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def load_config() -> Config:
+    cfg = _build_config()
+    if cfg.local_llm.enabled and not cfg.matrix_user_user_id:
+        raise RuntimeError(
+            "Local model tool approvals need Robin's Matrix user: set MATRIX_USER_USER_ID "
+            "(only that account may approve tool calls)"
+        )
+    return cfg
+
+
+def _build_config() -> Config:
     return Config(
         matrix_homeserver=_require("MATRIX_HOMESERVER"),
         matrix_user_id=_require("MATRIX_USER_ID"),

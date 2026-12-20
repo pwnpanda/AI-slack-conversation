@@ -65,6 +65,16 @@ async def watchdog_heartbeat() -> None:
         sd_notify.watchdog()
 
 
+def route_local_reply(
+    local_chat: LocalChatManager | None, room_id: str, thread_root: str, text: str, sender: str
+) -> bool:
+    """Send a thread reply to the local chat when it owns the thread; True if handled."""
+    if local_chat is None or not local_chat.is_conversation(room_id, thread_root):
+        return False
+    local_chat.reply_background(room_id, thread_root, text, sender)
+    return True
+
+
 async def amain() -> None:
     cfg = load_config()
     configure_logging(cfg.log_level)
@@ -207,8 +217,7 @@ async def amain() -> None:
             # Answer in the thread instead of typing "/help" into the agent's pane.
             await matrix_io.post_in_thread(thread_root, HELP_TEXT, room_id=room_id)
             return
-        if local_chat is not None and local_chat.is_conversation(room_id, thread_root):
-            local_chat.reply_background(room_id, thread_root, text, sender)
+        if route_local_reply(local_chat, room_id, thread_root, text, sender):
             return
         log.info(
             "thread reply received: room=%s thread_root=%s event_id=%s len=%d",
@@ -313,6 +322,9 @@ async def amain() -> None:
             await supervisor.get_or_create(row.cc_session_id)
     if rows:
         log.info("re-attached %d transcript readers on startup", len(rows))
+
+    if local_chat is not None:
+        await local_chat.cancel_stale_approvals()
 
     sd_notify.ready()
 

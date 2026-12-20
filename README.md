@@ -34,7 +34,8 @@ Registers Claude sessions with `/rn <name>`, and auto-registers Codex/Gemini ses
 - A self-hosted Matrix homeserver (Continuwuity recommended; Synapse works too) reachable from the daemon host
 - A Matrix bot account with an access token
 - Claude Code CLI, Codex CLI, or Gemini CLI
-- Optional local chat: llama.cpp `llama-server` with tools, see `H:\llm\README.md`
+- Optional local chat: llama.cpp `llama-server` with tools on the Windows host, see `H:\llm\README.md`;
+  requires `MATRIX_USER_USER_ID` (see Usage)
 
 ## Installation / Setup
 
@@ -131,21 +132,76 @@ for Claude, and send `/help` or `/?` to list all commands.
 For the local model, send `/local <prompt>` as a top-level message. Continue the conversation by
 replying inside its thread. Responses stream through Matrix edits. History is kept on disk.
 
-The llama.cpp web interface remains available at `http://127.0.0.1:9321`. Browser conversations
-are mirrored automatically: each browser conversation (identified by the web UI's
-`X-Conversation-Id` header) maps to a Matrix thread containing its prompts, tool calls, tool
+### Local chat: setup and topology
+
+Environment variables (in `~/.config/claude-slack-bot/env`):
+
+```bash
+LOCAL_LLM_BASE_URL=http://windows-host:8081/v1
+LLAMA_API_KEY=...
+MATRIX_USER_USER_ID=@robin:chat.robinlunde.com   # required for local chat
+# LOCAL_LLM_TOOL_POLICY=~/.config/claude-slack-bot/local-llm-tools.json
+# LOCAL_LLM_WEB_PROXY_PORT=9321
+```
+
+- `LOCAL_LLM_BASE_URL`: the host name `windows-host` is replaced at startup with the WSL default
+  gateway (read from `/proc/net/route`), which is Windows in WSL2 NAT mode. Scheme, port and path
+  are kept. Any other host is used as written.
+- `LLAMA_API_KEY`: used only for the bot's own Matrix-side requests to llama-server.
+- `MATRIX_USER_USER_ID`: the only account whose replies can answer tool approvals. The bot refuses
+  to start with local chat enabled and this unset.
+- `LOCAL_LLM_TOOL_POLICY`: permission file, see below.
+- `LOCAL_LLM_WEB_PROXY_PORT`: port of the bot's web proxy on `127.0.0.1` (default 9321).
+
+Traffic path for the llama.cpp web interface:
+
+```
+browser (Windows, LAN, Tailscale, phone)
+  -> Windows 0.0.0.0:8080 (netsh portproxy)
+  -> WSL 127.0.0.1:9321 (this bot's proxy; mirrors chats to Matrix)
+  -> llama-server on Windows :8081 (from WSL: windows-host:8081)
+```
+
+The Windows firewall allows port 8081 only from 172.16.0.0/12. The proxy forwards the browser's own
+`Authorization` header and never adds the API key; requests without valid credentials get
+llama-server's 401 and are not mirrored.
+
+Browser conversations are mirrored automatically: each browser conversation (identified by the web
+UI's `X-Conversation-Id` header) maps to a Matrix thread containing its prompts, tool calls, tool
 results and streamed responses. Each request is compared with the last browser history the thread
 saw, so only new messages are posted; a regenerated answer or an edited earlier message is marked
-with `↩️ changed in the browser`. A browser request cancels any pending approval or running tool
-loop in that thread. The browser's history is persisted with the thread, so a reply in Matrix can
-continue the conversation. Non-browser API requests are not mirrored unless
-they include `X-Matrix-Mirror: true`.
+with `↩️ changed in the browser`. The browser's history is persisted with the thread, so a reply in
+Matrix can continue the conversation. Non-browser API requests are not mirrored unless they include
+`X-Matrix-Mirror: true`.
 
 Web thread headers use the same convention as agent sessions:
 `🟢 Local: <title>  ·  llama.cpp Web UI`. A new thread initially uses `New Chat`, then the bot
 edits it to the first non-empty line of the conversation's first user message. Prompts appear
 inside the thread under the configured human Matrix identity. The thread header and model
 responses are always sent by `AI-bot`.
+
+### Local chat: tools and approvals
+
+The model can call tools in a local thread. A tool call that is not auto-allowed is posted in the
+thread and waits for an answer from the `MATRIX_USER_USER_ID` account:
+
+- `y` or `yes` runs the call.
+- `n` or `no` refuses it and stops the round.
+- Any other text refuses the call and then becomes the next message to the model.
+
+Replies from any other account are ignored. A pending approval is cancelled when the bot restarts,
+when the browser sends a request for the same conversation, when a new turn starts in the thread,
+or when the thread is deleted. A turn stops after 40 tool rounds.
+
+Permission file (`LOCAL_LLM_TOOL_POLICY`, default `~/.config/claude-slack-bot/local-llm-tools.json`):
+
+```json
+{"auto_allow": ["tool_name", "..."]}
+```
+
+Tools listed in `auto_allow` run without asking; every other tool, including unknown ones, asks.
+The bot writes a default list when the file does not exist. The file is read once at startup:
+restart the bot after editing it.
 
 ## Testing
 
@@ -251,7 +307,12 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
   Matrix message edits
-- Local chat through llama.cpp's authenticated API
+- Local chat through llama.cpp's authenticated API; `windows-host` in `LOCAL_LLM_BASE_URL` resolves
+  to the WSL default gateway
+- Local-model tool calls with Matrix approvals (`y`/`n` from the configured human account), a
+  file-based auto-allow list, and a 40-round limit; pending approvals are cancelled on restart,
+  browser activity, a new turn, or deletion
+- Browser conversations through the web proxy are mirrored into Matrix threads
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
 - **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`

@@ -1,6 +1,8 @@
+from pathlib import Path
+
 import pytest
 
-from slackbot.config import load_config
+from slackbot.config import load_config, resolve_windows_host
 
 
 def test_load_config_full_env(env_full: None) -> None:
@@ -73,6 +75,7 @@ def test_load_config_overrides_codex_pane_command(
 def test_load_config_enables_local_model(env_full: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:9322/v1")
     monkeypatch.setenv("LLAMA_API_KEY", "local-secret")
+    monkeypatch.setenv("MATRIX_USER_USER_ID", "@robin:matrix.example.com")
 
     cfg = load_config()
 
@@ -92,3 +95,52 @@ def test_tool_policy_path_default_and_override(
 
     monkeypatch.setenv("LOCAL_LLM_TOOL_POLICY", "/etc/tools.json")
     assert load_config().local_llm.tool_policy_path == "/etc/tools.json"
+
+
+ROUTE_HEADER = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+ROUTE_DEFAULT = "eth0\t00000000\t01A012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+ROUTE_LOCAL = "eth0\t00A012AC\t00000000\t0001\t0\t0\t00FFFFFF\t0\t0\t0\n"
+
+
+def _route_file(tmp_path: Path, body: str) -> Path:
+    route = tmp_path / "route"
+    route.write_text(ROUTE_HEADER + body)
+    return route
+
+
+def test_windows_host_replaced_by_gateway(tmp_path: Path) -> None:
+    route = _route_file(tmp_path, ROUTE_LOCAL + ROUTE_DEFAULT)
+    url = resolve_windows_host("http://windows-host:8081/v1", route)
+    assert url == "http://172.18.160.1:8081/v1"
+
+
+def test_other_hosts_unchanged(tmp_path: Path) -> None:
+    route = _route_file(tmp_path, ROUTE_DEFAULT)
+    assert resolve_windows_host("http://10.0.0.5:8081/v1", route) == "http://10.0.0.5:8081/v1"
+    assert resolve_windows_host("http://windows-host2:1/v1", route) == "http://windows-host2:1/v1"
+
+
+def test_missing_default_route_raises(tmp_path: Path) -> None:
+    route = _route_file(tmp_path, ROUTE_LOCAL)
+    with pytest.raises(RuntimeError, match="default route"):
+        resolve_windows_host("http://windows-host:8081/v1", route)
+
+
+def test_other_hosts_do_not_read_route_file(tmp_path: Path) -> None:
+    missing = tmp_path / "absent"
+    assert resolve_windows_host("http://localhost:8081/v1", missing) == "http://localhost:8081/v1"
+
+
+def test_local_chat_requires_approver(env_full: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://localhost:8081/v1")
+    monkeypatch.setenv("LLAMA_API_KEY", "key")
+    monkeypatch.delenv("MATRIX_USER_USER_ID", raising=False)
+    with pytest.raises(RuntimeError, match="MATRIX_USER_USER_ID"):
+        load_config()
+
+
+def test_local_chat_with_approver_loads(env_full: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://localhost:8081/v1")
+    monkeypatch.setenv("LLAMA_API_KEY", "key")
+    monkeypatch.setenv("MATRIX_USER_USER_ID", "@robin:matrix.example.com")
+    assert load_config().local_llm.enabled is True

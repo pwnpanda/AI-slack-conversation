@@ -34,7 +34,8 @@ _Top-level message in the room:_
 
 _Reply inside a session's thread:_
 - any text — typed into that session's pane
-- in a `/local` thread, any text continues the local-model conversation
+- in a `/local` thread, any text continues the local-model conversation; a tool
+  approval prompt takes `y` (run) or `n` (refuse)
 - while Claude shows a ❓ question form — answers the next question: an option
   number, `1,3` for pick-any, or your own words; several at once one per line or
   as numbers on one line (`2 1 1,3`); `cancel` dismisses the form
