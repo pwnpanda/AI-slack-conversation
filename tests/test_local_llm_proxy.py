@@ -166,6 +166,36 @@ async def test_non_object_browser_payload_is_forwarded_without_mirroring(aiohttp
 
 
 @pytest.mark.asyncio
+async def test_browser_host_header_reaches_backend(aiohttp_server) -> None:
+    # llama-server refuses POST /tools when Origin differs from Host, so the browser's
+    # Host (e.g. 10.0.30.10:8080) must reach it unchanged for same-origin tool calls.
+    seen: dict[str, str] = {}
+
+    async def tools(request: web.Request) -> web.Response:
+        seen["host"] = request.headers["Host"]
+        return web.json_response({"plain_text_response": "ok"})
+
+    backend = web.Application()
+    backend.router.add_post("/tools", tools)
+    backend_server = await aiohttp_server(backend)
+    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), FakeMirror(), "!room")
+    client = TestClient(TestServer(proxy.make_app()))
+    await client.start_server()
+    try:
+        response = await client.post(
+            "/tools",
+            headers={"Host": "10.0.30.10:8080", "Origin": "http://10.0.30.10:8080"},
+            json={"tool": "get_info", "params": {}},
+        )
+        await response.read()
+    finally:
+        await client.close()
+
+    assert response.status == 200
+    assert seen["host"] == "10.0.30.10:8080"
+
+
+@pytest.mark.asyncio
 async def test_web_ui_assets_are_proxied(aiohttp_server) -> None:
     mirror = FakeMirror()
     client = await _proxy_client(aiohttp_server, mirror)

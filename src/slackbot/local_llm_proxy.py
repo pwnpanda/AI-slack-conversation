@@ -273,10 +273,12 @@ class LocalLlmProxy:
 
 
 def _forward_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    # Host is kept: llama-server refuses tool calls whose Origin differs from Host, and the
+    # browser's Origin is this proxy's public address (e.g. 10.0.30.10:8080).
     forwarded = {
         key: value
         for key, value in headers.items()
-        if key.lower() not in _HOP_BY_HOP_HEADERS and key.lower() not in ("host", "x-matrix-mirror")
+        if key.lower() not in _HOP_BY_HOP_HEADERS and key.lower() != "x-matrix-mirror"
     }
     return forwarded
 
