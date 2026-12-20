@@ -93,6 +93,9 @@ class EventHandlers:
             transcript_path=transcript_path,
         )
 
+        # A (re)started process never inherits an open question form: a form
+        # left over from the previous process would turn replies into keys.
+        self._reg.clear_pending_question(sid)
         if transcript_path:
             self._sup.attach_reader(sid, transcript_path)
         await self._sup.get_or_create(sid)
@@ -185,6 +188,7 @@ class EventHandlers:
     async def _on_end(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]
         self._reg.set_status(sid, "ended")
+        self._reg.clear_pending_question(sid)
         sess = self._reg.get_session(sid)
         if sess and sess.name and sess.matrix_thread_root:
             await self._matrix.edit_top_level(

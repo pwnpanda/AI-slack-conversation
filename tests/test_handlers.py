@@ -434,3 +434,25 @@ async def test_finished_turn_clears_a_stale_form(reg: Registry, sup: Supervisor)
 
     assert reg.get_pending_question("s1") is None
     await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_restarted_session_drops_the_old_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({**_start(), "resumed": True})
+
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ended_session_drops_its_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({"kind": "end", "session_id": "s1"})
+
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
