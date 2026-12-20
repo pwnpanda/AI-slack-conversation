@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass, field
 
@@ -151,3 +152,37 @@ async def test_web_ui_assets_are_proxied(aiohttp_server) -> None:
 
     assert response.status == 200
     assert body == "llama UI"
+
+
+@pytest.mark.asyncio
+async def test_multibyte_character_split_across_chunks_arrives_intact(aiohttp_server) -> None:
+    line = 'data: {"choices": [{"delta": {"content": "caf\u00e9 \U0001f600"}}]}\n\n'.encode()
+    cut = line.index("\u00e9".encode()) + 1
+    emoji_cut = line.index("\U0001f600".encode()) + 2
+
+    async def completion(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        for part in (line[:cut], line[cut:emoji_cut], line[emoji_cut:]):
+            await response.write(part)
+            await asyncio.sleep(0.05)
+        return response
+
+    backend = web.Application()
+    backend.router.add_post("/v1/chat/completions", completion)
+    backend_server = await aiohttp_server(backend)
+    mirror = FakeMirror()
+    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), mirror, "!room")
+    client = TestClient(TestServer(proxy.make_app()))
+    await client.start_server()
+    try:
+        response = await client.post(
+            "/v1/chat/completions",
+            headers={"Sec-Fetch-Site": "same-origin"},
+            json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        await response.read()
+    finally:
+        await client.close()
+
+    assert mirror.finishes[0][3] == "caf\u00e9 \U0001f600"

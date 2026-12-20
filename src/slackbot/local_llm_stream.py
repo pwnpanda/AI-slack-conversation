@@ -89,9 +89,13 @@ class StreamAccumulator:
                 index if isinstance(index, int) else 0,
                 {"id": "", "name": "", "arguments": ""},
             )
-            call["id"] = delta.get("id") or call["id"]
+            call_id = delta.get("id")
+            if isinstance(call_id, str) and call_id:
+                call["id"] = call_id
             function = delta.get("function")
             if not isinstance(function, dict):
                 continue
-            call["name"] += function.get("name") or ""
-            call["arguments"] += function.get("arguments") or ""
+            for field in ("name", "arguments"):
+                fragment = function.get(field)
+                if isinstance(fragment, str):
+                    call[field] += fragment

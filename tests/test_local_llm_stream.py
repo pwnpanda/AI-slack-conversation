@@ -64,3 +64,11 @@ def test_assistant_message_shape() -> None:
             {"id": "a", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
         ],
     }
+
+
+def test_malformed_tool_call_deltas_do_not_raise() -> None:
+    acc = StreamAccumulator()
+    acc.feed(_tool_delta(0, id=7, function={"name": 5, "arguments": ["x"]}))
+    acc.feed(_tool_delta(0, id="a", function={"name": "bash", "arguments": "{}"}))
+    acc.feed(_sse({"tool_calls": ["junk", {"index": "x", "function": "bad"}]}))
+    assert ToolCall("a", "bash", "{}") in acc.tool_calls

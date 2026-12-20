@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 from collections.abc import AsyncIterator, Mapping
@@ -131,10 +132,11 @@ class LocalLlmProxy:
         )
         await response.prepare(request)
         stream = StreamAccumulator()
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         last_edit = 0.0
         async for chunk in backend.content.iter_any():
             await response.write(chunk)
-            additions = stream.feed(chunk.decode("utf-8", errors="replace"))
+            additions = stream.feed(decoder.decode(chunk))
             now = asyncio.get_running_loop().time()
             if mirror_ids is not None and additions and now - last_edit >= 0.75:
                 await self._update_mirror(mirror_ids[1], stream.content)
