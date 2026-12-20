@@ -189,6 +189,10 @@ thread and waits for an answer from the `MATRIX_USER_USER_ID` account:
 - `n` or `no` refuses it and stops the round.
 - Any other text refuses the call and then becomes the next message to the model.
 
+A bare `y`/`yes`/`n`/`no` sent while a turn is running but nothing waits for approval (for example
+a second `y` to a request already answered) is answered with `🔐 nothing is waiting for approval`
+and does not stop the turn. With no turn running it is an ordinary message to the model.
+
 Replies from any other account are ignored. A pending approval is cancelled when the bot restarts,
 when the browser sends a request for the same conversation, when a new turn starts in the thread,
 or when the thread is deleted. A turn stops after 40 tool rounds.

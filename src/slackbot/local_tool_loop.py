@@ -152,7 +152,8 @@ class ToolLoop:
 
         Only the approver can answer. A posted request that is still waiting takes
         ``y``/``yes`` (run), ``n``/``no`` (refuse) or other text (refuse, then a new turn).
-        A bare approval word with nothing waiting is never a new turn.
+        A bare approval word while a loop runs with nothing waiting is not a new turn; with
+        no loop running it is an ordinary message.
         """
         key = (room_id, thread_root)
         if await self._consume_approval_answer(key, text, sender):
@@ -241,7 +242,8 @@ class ToolLoop:
             return self._answer_live_approval(key, text)
         if self._has_stale_approval(key):
             return await self._answer_stale_approval(key, text)
-        if sender == self._approver and _is_approval_word(text):
+        if key in self._runs and sender == self._approver and _is_approval_word(text):
+            # Most likely a second answer to a request already decided: never a new turn.
             log.info("approval word in %s with nothing waiting; ignored", key)
             await self._show(key, nothing_to_approve())
             return True

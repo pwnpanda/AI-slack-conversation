@@ -207,11 +207,11 @@ async def test_late_y_after_restart_without_cleanup_runs_nothing(tmp_path) -> No
     assert matrix.texts() == ["🔐 approval cancelled (bot restarted); nothing was run"]
     assert store.pending_approval("!room", "$root") is None
 
+    # Nothing waits and no turn runs: a second "y" is an ordinary message, not an approval.
     await manager.reply("!room", "$root", "y", ROBIN)
 
     assert llama.ran == []
-    assert llama.requests == []
-    assert matrix.texts()[-1] == "🔐 nothing is waiting for approval"
+    assert llama.requests[0][-1] == {"role": "user", "content": "y"}
 
 
 @pytest.mark.asyncio
@@ -651,3 +651,18 @@ async def test_matrix_turn_started_during_browser_stream_is_detached_by_finish(t
     await finish(task)
 
     assert store.load("!room", root).messages == [prompt, {"role": "assistant", "content": "a"}]
+
+
+@pytest.mark.asyncio
+async def test_yes_with_no_loop_running_is_a_new_turn(tmp_path) -> None:
+    manager, llama, matrix, store = make_manager(tmp_path)
+    await manager.start("!room", "$root", "Shall I go on?")
+
+    await manager.reply("!room", "$root", "yes", ROBIN)
+
+    assert llama.requests[-1][-1] == {"role": "user", "content": "yes"}
+    assert "🔐 nothing is waiting for approval" not in matrix.texts()
+    assert store.load("!room", "$root").messages[-1] == {
+        "role": "assistant",
+        "content": "Hello there",
+    }
