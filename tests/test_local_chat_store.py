@@ -118,3 +118,73 @@ def test_store_tool_result_truncates() -> None:
 
 def test_store_tool_result_keeps_short_text() -> None:
     assert store_tool_result("short") == "short"
+
+
+def test_replace_messages_preserves_snapshot_and_pending(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path))
+    store.create(ROOM, THREAD)
+    store.save_browser_snapshot(ROOM, THREAD, [{"role": "user", "content": "s"}])
+    store.save_pending_approval(ROOM, THREAD, {"n": 1})
+
+    store.replace_messages(ROOM, THREAD, [{"role": "user", "content": "new"}])
+
+    assert store.load(ROOM, THREAD).messages == [{"role": "user", "content": "new"}]
+    assert store.browser_snapshot(ROOM, THREAD) == [{"role": "user", "content": "s"}]
+    assert store.pending_approval(ROOM, THREAD) == {"n": 1}
+
+
+def test_replace_messages_creates_missing_thread(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path))
+
+    store.replace_messages(ROOM, THREAD, [{"role": "user", "content": "hi"}])
+
+    assert store.recent_messages(ROOM, THREAD) == [{"role": "user", "content": "hi"}]
+    assert store.pending_approval(ROOM, THREAD) is None
+
+
+def test_recent_messages_empty_history(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path))
+    store.create(ROOM, THREAD)
+
+    assert store.recent_messages(ROOM, THREAD) == []
+
+
+def test_recent_messages_history_starting_with_non_user(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path), max_history_chars=10_000)
+    store.create(ROOM, THREAD)
+    messages = [{"role": "assistant", "content": "hello"}, *_turn(0, 10)]
+    store.replace_messages(ROOM, THREAD, messages)
+
+    assert store.recent_messages(ROOM, THREAD) == messages
+
+
+def test_pending_approvals_missing_directory(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path / "absent"))
+
+    assert store.pending_approvals() == []
+
+
+def test_pending_approvals_ignores_web_index(tmp_path: Path) -> None:
+    store = LocalChatStore(str(tmp_path))
+    store.create(ROOM, THREAD)
+    store.save_pending_approval(ROOM, THREAD, {"n": 1})
+    store.save_web_thread("conv", ROOM, THREAD)
+
+    assert store.pending_approvals() == [(ROOM, THREAD, {"n": 1})]
+
+
+def test_pending_approvals_skips_bad_files_with_warning(tmp_path: Path, caplog) -> None:
+    store = LocalChatStore(str(tmp_path))
+    store.create(ROOM, THREAD)
+    store.save_pending_approval(ROOM, THREAD, {"n": 1})
+    (tmp_path / "bad-json.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "no-messages.json").write_text('{"room_id": "r"}', encoding="utf-8")
+    (tmp_path / "no-ids.json").write_text('{"messages": []}', encoding="utf-8")
+    (tmp_path / "list.json").write_text("[]", encoding="utf-8")
+
+    with caplog.at_level("WARNING"):
+        found = store.pending_approvals()
+
+    assert found == [(ROOM, THREAD, {"n": 1})]
+    for name in ("bad-json.json", "no-messages.json", "no-ids.json", "list.json"):
+        assert any(name in record.getMessage() for record in caplog.records)

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 TOOL_RESULT_LIMIT = 20_000
 
@@ -102,7 +105,11 @@ class LocalChatStore:
         for path in sorted(self._directory.glob("*.json")):
             if path.name == "web-conversations.json":
                 continue
-            conversation = self._load_path(path)
+            try:
+                conversation = self._load_path(path)
+            except (RuntimeError, KeyError, AttributeError) as exc:
+                logger.warning("Skipping unreadable local conversation file %s: %r", path, exc)
+                continue
             if conversation.pending_approval is not None:
                 found.append(
                     (conversation.room_id, conversation.thread_root, conversation.pending_approval)
