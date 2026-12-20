@@ -108,36 +108,6 @@ class LocalChatStore:
         if filtered != index:
             self._write_json(self._directory / "web-conversations.json", filtered)
 
-    def load_idle_state(self) -> dict[str, object] | None:
-        path = self._directory / "idle-state.json"
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Local model idle state is invalid JSON: {path}") from exc
-        if not isinstance(payload, dict):
-            raise RuntimeError(f"Local model idle state is not an object: {path}")
-        return payload
-
-    def save_idle_state(
-        self,
-        last_activity: float,
-        room_id: str,
-        thread_root: str,
-        warning_sent_at: float | None,
-    ) -> None:
-        payload = {
-            "last_activity": last_activity,
-            "room_id": room_id,
-            "thread_root": thread_root,
-            "warning_sent_at": warning_sent_at,
-        }
-        self._write_json(self._directory / "idle-state.json", payload)
-
-    def clear_idle_state(self) -> None:
-        (self._directory / "idle-state.json").unlink(missing_ok=True)
-
     def _load_web_index(self) -> dict[str, dict[str, str]]:
         path = self._directory / "web-conversations.json"
         try:

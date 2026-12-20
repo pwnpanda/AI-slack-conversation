@@ -1,7 +1,7 @@
 [Unit]
 Description=Bridge Claude Code sessions into Matrix
-After=network-online.target llama-server.service
-Wants=network-online.target llama-server.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=notify

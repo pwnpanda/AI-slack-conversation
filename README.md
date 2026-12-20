@@ -34,7 +34,7 @@ Registers Claude sessions with `/rn <name>`, and auto-registers Codex/Gemini ses
 - A self-hosted Matrix homeserver (Continuwuity recommended; Synapse works too) reachable from the daemon host
 - A Matrix bot account with an access token
 - Claude Code CLI, Codex CLI, or Gemini CLI
-- Optional local chat: llama.cpp plus the pinned Qwen3.5-4B Q6_K model
+- Optional local chat: llama.cpp `llama-server` with tools, see `H:\llm\README.md`
 
 ## Installation / Setup
 
@@ -115,19 +115,6 @@ All three post the same event contract to the daemon and include an agent label.
 
 Install **Element X** on Android (or iOS). Log in as your human user against `chat.robinlunde.com`. On Android, install the **ntfy** F-Droid app first and point it at `https://push.robinlunde.com` so Element X picks ntfy as its UnifiedPush distributor on first login (no Google FCM needed). See `docs/plan-matrix-migration.md` §4 for the full push wiring.
 
-### 6. Install the optional local model
-
-Build llama.cpp, download and verify the shared Qwen3.5-4B Q6_K GGUF, then install the
-`llama-server` user service. Exact Vulkan/Linux and CUDA/Windows instructions, pinned commits,
-checksums, and verification commands are in [docs/local-model.md](docs/local-model.md).
-
-On a Linux daemon host where the binary and model already exist:
-
-```bash
-scripts/install-local-model-service.sh \
-  "$HOME/.local/share/llama.cpp/models/Qwen3.5-4B-Q6_K.gguf"
-```
-
 ## Usage
 
 Send `/newCodex my-session` as a top-level Matrix message to open a new Codex pane in the
@@ -142,9 +129,7 @@ for Claude, and send `/help` or `/?` to list all commands.
 5. From Element X (mobile or desktop), reply in the thread — the text is typed into the agent pane (the pane briefly takes focus)
 
 For the local model, send `/local <prompt>` as a top-level message. Continue the conversation by
-replying inside its thread. Responses stream through Matrix edits. After 30 idle minutes the bot
-warns before llama.cpp unloads at minute 33; reply exactly `DO NOT CLEAR CACHE` during the
-three-minute grace period to keep it loaded. History remains on disk either way.
+replying inside its thread. Responses stream through Matrix edits. History is kept on disk.
 
 The llama.cpp web interface remains available at `http://127.0.0.1:9321`. Browser conversations
 are mirrored automatically: each browser conversation maps to a Matrix thread containing its
@@ -201,11 +186,6 @@ Then in Element X: reply to the thread; verify text appears typed into Zellij pa
 ```bash
 journalctl --user -u claude-slack-bot -f
 ```
-
-The optional local model uses `systemd/llama-server.service`. llama.cpp binds to the private
-backend `127.0.0.1:9322`; the Matrix bot exposes its authenticated web/API proxy on
-`127.0.0.1:9321`. It unloads its model/KV cache after 33 idle minutes. The extra three minutes are
-the Matrix veto window after the 30-minute warning.
 
 ### Multi-host deployment
 
@@ -267,9 +247,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
 - `/local <prompt>` starts a file-backed local-model conversation and streams responses through
   Matrix message edits
-- Local Qwen3.5-4B chat through llama.cpp's authenticated localhost API
-- Thirty-minute idle warning with a three-minute `DO NOT CLEAR CACHE` veto window; model/KV cache
-  unloading never deletes conversation history
+- Local chat through llama.cpp's authenticated API
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
 - **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`

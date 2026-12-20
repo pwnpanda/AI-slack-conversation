@@ -17,8 +17,6 @@ class LocalLlmConfig:
     api_key: str | None
     model: str
     history_dir: str
-    idle_warning_seconds: float
-    idle_grace_seconds: float
     web_proxy_port: int
 
     @property
@@ -83,10 +81,8 @@ def _local_llm_config() -> LocalLlmConfig:
     return LocalLlmConfig(
         base_url=os.environ.get("LOCAL_LLM_BASE_URL") or None,
         api_key=os.environ.get("LLAMA_API_KEY") or None,
-        model=os.environ.get("LOCAL_LLM_MODEL", "qwen3.5-4b-local"),
+        model=os.environ.get("LOCAL_LLM_MODEL", "qwen4-35b-a3b"),
         history_dir=os.environ.get("LOCAL_LLM_HISTORY_DIR") or _default_local_history_dir(),
-        idle_warning_seconds=float(os.environ.get("LOCAL_LLM_IDLE_WARNING_SECONDS", "1800")),
-        idle_grace_seconds=float(os.environ.get("LOCAL_LLM_IDLE_GRACE_SECONDS", "180")),
         web_proxy_port=int(os.environ.get("LOCAL_LLM_WEB_PROXY_PORT", "9321")),
     )
 

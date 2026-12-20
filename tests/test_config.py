@@ -55,9 +55,7 @@ def test_load_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.port == 8787
     assert cfg.log_level == "INFO"
     assert cfg.db_path.endswith("/claude-slack-bot/registry.db")
-    assert cfg.local_llm.model == "qwen3.5-4b-local"
-    assert cfg.local_llm.idle_warning_seconds == 1800
-    assert cfg.local_llm.idle_grace_seconds == 180
+    assert cfg.local_llm.model == "qwen4-35b-a3b"
     assert cfg.local_llm.web_proxy_port == 9321
     assert cfg.new_codex_pane_command == ("codex",)
 

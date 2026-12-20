@@ -1,4 +1,3 @@
-import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
@@ -12,19 +11,11 @@ from slackbot.local_chat_store import LocalChatStore
 class FakeLlama:
     chunks: list[str] = field(default_factory=lambda: ["Hello", " there"])
     requests: list[list[dict[str, str]]] = field(default_factory=list)
-    keep_alive_calls: int = 0
-    sleeping: bool = False
 
     async def stream_chat(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         self.requests.append(messages)
         for chunk in self.chunks:
             yield chunk
-
-    async def keep_alive(self) -> None:
-        self.keep_alive_calls += 1
-
-    async def is_sleeping(self) -> bool:
-        return self.sleeping
 
 
 @dataclass
@@ -62,7 +53,7 @@ class FakeMatrix:
         self.edits.append((ts, text, room_id or ""))
 
 
-def _manager(tmp_path, *, warning: float = 1800, grace: float = 180):
+def _manager(tmp_path):
     llama = FakeLlama()
     matrix = FakeMatrix()
     store = LocalChatStore(str(tmp_path))
@@ -70,8 +61,6 @@ def _manager(tmp_path, *, warning: float = 1800, grace: float = 180):
         client=llama,
         store=store,
         matrix=matrix,
-        idle_warning_seconds=warning,
-        idle_grace_seconds=grace,
         edit_interval_seconds=0,
     )
     return manager, llama, matrix, store
@@ -91,7 +80,7 @@ async def test_start_streams_answer_and_persists_history(tmp_path) -> None:
         {"role": "user", "content": "Say hello"},
         {"role": "assistant", "content": "Hello there"},
     ]
-    assert llama.requests[0][0]["role"] == "system"
+    assert llama.requests[0] == [{"role": "user", "content": "Say hello"}]
 
 
 @pytest.mark.asyncio
@@ -102,7 +91,7 @@ async def test_reply_sends_existing_history_to_model(tmp_path) -> None:
     await manager.reply("!room", "$root", "Second")
 
     sent = llama.requests[-1]
-    assert [message["content"] for message in sent[1:]] == [
+    assert [message["content"] for message in sent] == [
         "First",
         "Hello there",
         "Second",
@@ -161,36 +150,6 @@ async def test_web_mirror_creates_continuable_matrix_thread(tmp_path) -> None:
     assert matrix.user_posts == ["Browser prompt", "Follow-up"]
 
 
-@pytest.mark.asyncio
-async def test_idle_warning_veto_keeps_cache_loaded(tmp_path) -> None:
-    manager, llama, matrix, store = _manager(tmp_path, warning=0, grace=3)
-    await manager.start("!room", "$root", "Hello")
-
-    now = time.time()
-    await manager.check_idle(now)
-    assert "DO NOT CLEAR CACHE" in matrix.posts[-1][1]
-
-    await manager.reply("!room", "$root", "DO NOT CLEAR CACHE")
-
-    assert llama.keep_alive_calls == 1
-    assert "retained" in matrix.posts[-1][1]
-    contents = [message["content"] for message in store.load("!room", "$root").messages]
-    assert "DO NOT CLEAR CACHE" not in contents
-
-
-@pytest.mark.asyncio
-async def test_idle_monitor_reports_unload_after_grace(tmp_path) -> None:
-    manager, llama, matrix, _ = _manager(tmp_path, warning=0, grace=3)
-    await manager.start("!room", "$root", "Hello")
-    now = time.time()
-    await manager.check_idle(now)
-    llama.sleeping = True
-
-    await manager.check_idle(now + 3)
-
-    assert "cache unloaded" in matrix.posts[-1][1]
-
-
 def test_delete_removes_persisted_conversation(tmp_path) -> None:
     manager, _, _, store = _manager(tmp_path)
     store.create("!room", "$root")
@@ -198,21 +157,3 @@ def test_delete_removes_persisted_conversation(tmp_path) -> None:
     manager.delete("!room", "$root")
 
     assert manager.is_conversation("!room", "$root") is False
-
-
-@pytest.mark.asyncio
-async def test_idle_deadline_survives_manager_restart(tmp_path) -> None:
-    manager, _, _, store = _manager(tmp_path, warning=0)
-    await manager.start("!room", "$root", "Hello")
-    replacement = LocalChatManager(
-        client=FakeLlama(),
-        store=store,
-        matrix=FakeMatrix(),
-        idle_warning_seconds=0,
-    )
-
-    await replacement.check_idle(time.time())
-
-    state = store.load_idle_state()
-    assert state is not None
-    assert state["warning_sent_at"] is not None

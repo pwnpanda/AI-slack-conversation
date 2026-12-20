@@ -29,13 +29,23 @@ async def test_stream_chat_reads_openai_sse(aiohttp_server) -> None:
 
 
 @pytest.mark.asyncio
-async def test_is_sleeping_uses_server_props(aiohttp_server) -> None:
-    async def props(_: web.Request) -> web.Response:
-        return web.json_response({"is_sleeping": True})
+async def test_stream_request_has_no_sampling_overrides(aiohttp_server) -> None:
+    bodies: list[dict] = []
+
+    async def completion(request: web.Request) -> web.StreamResponse:
+        bodies.append(await request.json())
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b"data: [DONE]\n\n")
+        return response
 
     app = web.Application()
-    app.router.add_get("/props", props)
+    app.router.add_post("/v1/chat/completions", completion)
     server = await aiohttp_server(app)
-    client = LocalLlamaClient(str(server.make_url("/v1")), "secret", "local")
+    client = LocalLlamaClient(str(server.make_url("/v1")), "secret", "qwen4-35b-a3b")
 
-    assert await client.is_sleeping() is True
+    [_ async for _ in client.stream_chat([{"role": "user", "content": "x"}])]
+
+    assert "temperature" not in bodies[0]
+    assert "max_tokens" not in bodies[0]
+    assert bodies[0]["model"] == "qwen4-35b-a3b"

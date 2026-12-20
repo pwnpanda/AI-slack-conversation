@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import AsyncIterator, Coroutine
 from typing import Any, Protocol
 
@@ -13,14 +12,9 @@ from slackbot.local_chat_store import LocalChatStore
 
 log = logging.getLogger(__name__)
 
-_KEEP_CACHE_PHRASE = "DO NOT CLEAR CACHE"
 _WEB_PLACEHOLDER_NAME = "New Chat"
 _WEB_SOURCE = "llama.cpp Web UI"
 _WEB_TITLE_MAX_CHARS = 120
-_SYSTEM_PROMPT = (
-    "Answer directly and concisely. Follow transformation instructions exactly. "
-    "Preserve input wording and formatting unless the user explicitly requests changes."
-)
 
 
 def _web_title(history: list[dict[str, str]]) -> str:
@@ -58,35 +52,23 @@ class _MatrixProto(Protocol):
 class _LlamaProto(Protocol):
     def stream_chat(self, messages: list[dict[str, str]]) -> AsyncIterator[str]: ...
 
-    async def keep_alive(self) -> None: ...
-
-    async def is_sleeping(self) -> bool: ...
-
 
 class LocalChatManager:
-    """Stream local-model answers into Matrix and manage idle-cache warnings."""
+    """Stream local-model answers into Matrix."""
 
     def __init__(
         self,
         client: _LlamaProto,
         store: LocalChatStore,
         matrix: _MatrixProto,
-        idle_warning_seconds: float = 1800,
-        idle_grace_seconds: float = 180,
         edit_interval_seconds: float = 0.75,
     ) -> None:
         self._client = client
         self._store = store
         self._matrix = matrix
-        self._idle_warning_seconds = idle_warning_seconds
-        self._idle_grace_seconds = idle_grace_seconds
         self._edit_interval_seconds = edit_interval_seconds
-        self._last_activity: float | None = None
-        self._target: tuple[str, str] | None = None
-        self._warning_sent_at: float | None = None
         self._lock = asyncio.Lock()
         self._response_tasks: set[asyncio.Task[None]] = set()
-        self._restore_idle_state()
 
     def is_conversation(self, room_id: str, thread_root: str) -> bool:
         return self._store.exists(room_id, thread_root)
@@ -99,10 +81,7 @@ class LocalChatManager:
         self._spawn_response(self.start(room_id, thread_root, prompt))
 
     async def reply(self, room_id: str, thread_root: str, text: str) -> None:
-        if await self._handle_cache_veto(room_id, thread_root, text):
-            return
         async with self._lock:
-            self._record_activity(room_id, thread_root)
             self._store.append(room_id, thread_root, "user", text)
             await self._stream_response(room_id, thread_root)
 
@@ -145,7 +124,6 @@ class LocalChatManager:
             as_user=True,
         )
         self._store.replace_messages(room_id, thread_root, history)
-        self._record_activity(room_id, thread_root)
         response_event = await self._matrix.post_in_thread(
             thread_root,
             "…",
@@ -180,104 +158,6 @@ class LocalChatManager:
 
     def delete(self, room_id: str, thread_root: str) -> None:
         self._store.delete(room_id, thread_root)
-        if self._target == (room_id, thread_root):
-            self._last_activity = None
-            self._target = None
-            self._warning_sent_at = None
-            self._store.clear_idle_state()
-
-    async def monitor_idle(self) -> None:
-        while True:
-            try:
-                await self.check_idle(time.time())
-            except Exception:
-                log.exception("local-model idle check failed")
-            await asyncio.sleep(5)
-
-    async def check_idle(self, now: float) -> None:
-        if self._last_activity is None or self._target is None:
-            return
-        if self._warning_sent_at is None:
-            if now - self._last_activity < self._idle_warning_seconds:
-                return
-            room_id, thread_root = self._target
-            await self._matrix.post_in_thread(
-                thread_root,
-                "⚠️ The local model has been idle for 30 minutes and will unload its "
-                "model/KV cache in 3 minutes. Reply exactly `DO NOT CLEAR CACHE` in "
-                "this thread to keep it loaded. Conversation history will stay on disk.",
-                room_id=room_id,
-            )
-            self._warning_sent_at = now
-            self._persist_idle_state()
-            return
-        if now - self._warning_sent_at < self._idle_grace_seconds:
-            return
-        if not await self._client.is_sleeping():
-            return
-        room_id, thread_root = self._target
-        await self._matrix.post_in_thread(
-            thread_root,
-            "💤 Local model cache unloaded. The next prompt will reload it; conversation "
-            "history is preserved.",
-            room_id=room_id,
-        )
-        self._last_activity = None
-        self._target = None
-        self._warning_sent_at = None
-        self._store.clear_idle_state()
-
-    async def _handle_cache_veto(self, room_id: str, thread_root: str, text: str) -> bool:
-        if text.strip() != _KEEP_CACHE_PHRASE:
-            return False
-        if self._warning_sent_at is None or self._target != (room_id, thread_root):
-            return False
-        await self._client.keep_alive()
-        self._record_activity(room_id, thread_root)
-        await self._matrix.post_in_thread(
-            thread_root,
-            "✅ Local model cache retained for another 30 minutes.",
-            room_id=room_id,
-        )
-        return True
-
-    def _record_activity(self, room_id: str, thread_root: str) -> None:
-        self._last_activity = time.time()
-        self._target = (room_id, thread_root)
-        self._warning_sent_at = None
-        self._persist_idle_state()
-
-    def _restore_idle_state(self) -> None:
-        state = self._store.load_idle_state()
-        if state is None:
-            return
-        try:
-            last_activity = state["last_activity"]
-            room_id = state["room_id"]
-            thread_root = state["thread_root"]
-            warning = state.get("warning_sent_at")
-            if not isinstance(last_activity, int | float):
-                raise TypeError("last_activity must be numeric")
-            if not isinstance(room_id, str) or not isinstance(thread_root, str):
-                raise TypeError("room and thread identifiers must be strings")
-            if warning is not None and not isinstance(warning, int | float):
-                raise TypeError("warning_sent_at must be numeric or null")
-            self._last_activity = float(last_activity)
-            self._target = (room_id, thread_root)
-            self._warning_sent_at = float(warning) if warning is not None else None
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Local model idle state is incomplete") from exc
-
-    def _persist_idle_state(self) -> None:
-        if self._last_activity is None or self._target is None:
-            return
-        room_id, thread_root = self._target
-        self._store.save_idle_state(
-            self._last_activity,
-            room_id,
-            thread_root,
-            self._warning_sent_at,
-        )
 
     def _spawn_response(self, coroutine: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(self._run_response(coroutine))
@@ -295,8 +175,7 @@ class LocalChatManager:
 
     async def _stream_response(self, room_id: str, thread_root: str) -> None:
         event_id = await self._matrix.post_in_thread(thread_root, "…", room_id=room_id)
-        messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-        messages.extend(self._store.recent_messages(room_id, thread_root))
+        messages = self._store.recent_messages(room_id, thread_root)
         answer = ""
         last_edit = asyncio.get_running_loop().time()
         try:

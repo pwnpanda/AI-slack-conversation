@@ -22,8 +22,6 @@ class LocalLlamaClient:
             "model": self._model,
             "messages": messages,
             "stream": True,
-            "temperature": 0.2,
-            "max_tokens": 1024,
         }
         async with (
             aiohttp.ClientSession(timeout=self._timeout) as session,
@@ -45,36 +43,6 @@ class LocalLlamaClient:
                 content = chunk["choices"][0]["delta"].get("content")
                 if content:
                     yield str(content)
-
-    async def keep_alive(self) -> None:
-        payload = {
-            "model": self._model,
-            "messages": [{"role": "user", "content": "Reply OK."}],
-            "stream": False,
-            "temperature": 0,
-            "max_tokens": 1,
-        }
-        async with (
-            aiohttp.ClientSession(timeout=self._timeout) as session,
-            session.post(
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            ) as response,
-        ):
-            await self._raise_for_status(response, "keep local model loaded")
-
-    async def is_sleeping(self) -> bool:
-        async with (
-            aiohttp.ClientSession(timeout=self._timeout) as session,
-            session.get(
-                f"{self._base_url.removesuffix('/v1')}/props",
-                headers=self._headers(),
-            ) as response,
-        ):
-            await self._raise_for_status(response, "read local model state")
-            payload = await response.json()
-        return bool(payload.get("is_sleeping"))
 
     def _headers(self) -> dict[str, str]:
         return {

@@ -151,8 +151,6 @@ async def amain() -> None:
             ),
             store=LocalChatStore(cfg.local_llm.history_dir),
             matrix=matrix_io,
-            idle_warning_seconds=cfg.local_llm.idle_warning_seconds,
-            idle_grace_seconds=cfg.local_llm.idle_grace_seconds,
         )
         log.info("local model Matrix chat enabled: %s", cfg.local_llm.base_url)
     actuator = ZellijActuator()
@@ -324,8 +322,6 @@ async def amain() -> None:
     tasks.append(asyncio.create_task(reader_pump(supervisor)))
     tasks.append(asyncio.create_task(reaper(supervisor)))
     tasks.append(asyncio.create_task(watchdog_heartbeat()))
-    if local_chat is not None:
-        tasks.append(asyncio.create_task(local_chat.monitor_idle()))
 
     try:
         await stop_event.wait()
