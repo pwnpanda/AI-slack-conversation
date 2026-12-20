@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -102,6 +103,7 @@ async def test_stream_turn_sends_tools_and_collects_calls(aiohttp_server) -> Non
         await response.prepare(request)
         split = payload.index(text) + 1  # cut inside the multi-byte character
         await response.write(payload[:split])
+        await asyncio.sleep(0.05)  # let the client read the first half on its own
         await response.write(payload[split:])
         return response
 
