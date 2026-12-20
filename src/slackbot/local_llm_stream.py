@@ -1,0 +1,97 @@
+"""Accumulate answer text and tool calls from an OpenAI-style SSE chat stream."""
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A complete tool call; ``arguments`` is the raw JSON text."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+class StreamAccumulator:
+    """Incrementally parses ``data:`` lines of a chat completion stream."""
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._content = ""
+        self._partial_calls: dict[int, dict[str, str]] = {}
+
+    @property
+    def content(self) -> str:
+        return self._content
+
+    @property
+    def tool_calls(self) -> list[ToolCall]:
+        return [
+            ToolCall(call["id"], call["name"], call["arguments"])
+            for _, call in sorted(self._partial_calls.items())
+        ]
+
+    def feed(self, chunk: str) -> str:
+        """Consume a chunk of stream text and return newly added answer text."""
+        self._buffer += chunk
+        added = ""
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            added += self._consume_line(line.rstrip("\r"))
+        self._content += added
+        return added
+
+    def assistant_message(self) -> dict[str, Any]:
+        """Return the accumulated reply as an OpenAI assistant message."""
+        message: dict[str, Any] = {"role": "assistant", "content": self._content}
+        calls = self.tool_calls
+        if calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in calls
+            ]
+        return message
+
+    def _consume_line(self, line: str) -> str:
+        if not line.startswith("data: "):
+            return ""
+        data = line.removeprefix("data: ")
+        if data == "[DONE]":
+            return ""
+        try:
+            delta = json.loads(data)["choices"][0]["delta"]
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+            logger.debug("Ignoring unparseable stream line: %.80s", data)
+            return ""
+        if not isinstance(delta, dict):
+            return ""
+        self._add_tool_call_deltas(delta.get("tool_calls"))
+        content = delta.get("content")
+        return content if isinstance(content, str) else ""
+
+    def _add_tool_call_deltas(self, deltas: object) -> None:
+        if not isinstance(deltas, list):
+            return
+        for delta in deltas:
+            if not isinstance(delta, dict):
+                continue
+            index = delta.get("index", 0)
+            call = self._partial_calls.setdefault(
+                index if isinstance(index, int) else 0,
+                {"id": "", "name": "", "arguments": ""},
+            )
+            call["id"] = delta.get("id") or call["id"]
+            function = delta.get("function")
+            if not isinstance(function, dict):
+                continue
+            call["name"] += function.get("name") or ""
+            call["arguments"] += function.get("arguments") or ""

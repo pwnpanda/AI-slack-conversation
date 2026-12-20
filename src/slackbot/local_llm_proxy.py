@@ -11,6 +11,8 @@ from typing import Any, Protocol
 import aiohttp
 from aiohttp import web
 
+from slackbot.local_llm_stream import StreamAccumulator
+
 log = logging.getLogger(__name__)
 
 _HOP_BY_HOP_HEADERS = {
@@ -128,21 +130,18 @@ class LocalLlmProxy:
             headers=_response_headers(backend.headers),
         )
         await response.prepare(request)
-        answer = ""
-        buffer = ""
+        stream = StreamAccumulator()
         last_edit = 0.0
         async for chunk in backend.content.iter_any():
             await response.write(chunk)
-            buffer += chunk.decode("utf-8", errors="replace")
-            buffer, additions = _consume_sse(buffer)
-            answer += additions
+            additions = stream.feed(chunk.decode("utf-8", errors="replace"))
             now = asyncio.get_running_loop().time()
             if mirror_ids is not None and additions and now - last_edit >= 0.75:
-                await self._update_mirror(mirror_ids[1], answer)
+                await self._update_mirror(mirror_ids[1], stream.content)
                 last_edit = now
         await response.write_eof()
         if mirror_ids is not None:
-            await self._finish_mirror(mirror_ids, answer)
+            await self._finish_mirror(mirror_ids, stream.content)
         return response
 
     async def _buffered_response(
@@ -276,26 +275,6 @@ def _text_content(content: Any) -> str:
         ):
             parts.append(part["text"])
     return "\n".join(parts)
-
-
-def _consume_sse(buffer: str) -> tuple[str, str]:
-    answer = ""
-    while "\n" in buffer:
-        line, buffer = buffer.split("\n", 1)
-        line = line.rstrip("\r")
-        if not line.startswith("data: "):
-            continue
-        data = line.removeprefix("data: ")
-        if data == "[DONE]":
-            continue
-        try:
-            payload = json.loads(data)
-            content = payload["choices"][0]["delta"].get("content")
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            continue
-        if isinstance(content, str):
-            answer += content
-    return buffer, answer
 
 
 def _json_answer(body: bytes) -> str:
