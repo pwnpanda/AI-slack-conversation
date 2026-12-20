@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -167,3 +168,105 @@ async def test_next_start_waits_for_finish_to_post_its_tool_lines(tmp_path) -> N
     texts = matrix.texts(root)
     assert texts.index("🔧 read_file · {}") < texts.index("b")
     assert store.browser_snapshot("!room", root) == follow_up
+
+
+def _long_history(rounds: int) -> list[dict[str, Any]]:
+    history: list[dict[str, Any]] = []
+    for n in range(rounds):
+        history += [{"role": "user", "content": f"u{n}"}, {"role": "assistant", "content": f"a{n}"}]
+    return [*history, {"role": "user", "content": "last"}]
+
+
+@pytest.mark.asyncio
+async def test_timed_out_starts_never_repost_and_eventually_post_everything(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    real_post_in_thread = matrix.post_in_thread
+
+    async def slow_user_posts(thread_root: str, text: str, room_id=None, as_user=False) -> str:
+        if as_user:
+            await asyncio.sleep(0.02)
+        return await real_post_in_thread(thread_root, text, room_id=room_id, as_user=as_user)
+
+    matrix.post_in_thread = slow_user_posts
+    history = _long_history(6)
+    for _ in range(10):
+        try:
+            async with asyncio.timeout(0.05):
+                await manager.web_mirror.start_web_mirror("!room", history, "conv")
+            break
+        except TimeoutError:
+            continue
+
+    expected = [m["content"] for m in history if m["role"] == "user"]
+    assert matrix.user_posts == expected
+    roots = [text for _, text, _ in matrix.posts if "New Chat" in text]
+    assert len(roots) == 1
+    root = matrix.posts[0][0]
+    assert store.browser_snapshot("!room", root) == history
+
+
+@pytest.mark.asyncio
+async def test_start_cut_off_mid_post_saves_the_posted_prefix(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    real_post_in_thread = matrix.post_in_thread
+    history = _long_history(1)
+
+    async def hang_on_answer(thread_root: str, text: str, room_id=None, as_user=False) -> str:
+        if text == "a0":
+            await asyncio.Event().wait()
+        return await real_post_in_thread(thread_root, text, room_id=room_id, as_user=as_user)
+
+    matrix.post_in_thread = hang_on_answer
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await manager.web_mirror.start_web_mirror("!room", history, "conv")
+
+    root = matrix.posts[0][0]
+    assert store.browser_snapshot("!room", root) == history[:1]
+    assert store.load("!room", root).messages == history[:1]
+
+
+@pytest.mark.asyncio
+async def test_diverged_start_cut_off_after_note_does_not_repeat_note(tmp_path) -> None:
+    manager, _, matrix, store = make_manager(tmp_path)
+    mirror = manager.web_mirror
+    root, _ = await mirror.start_web_mirror("!room", [{"role": "user", "content": "old"}], "conv")
+    real_post_in_thread = matrix.post_in_thread
+    hang = True
+
+    async def hang_after_note(thread_root: str, text: str, room_id=None, as_user=False) -> str:
+        if hang and as_user:
+            await asyncio.Event().wait()
+        return await real_post_in_thread(thread_root, text, room_id=room_id, as_user=as_user)
+
+    matrix.post_in_thread = hang_after_note
+    edited = [{"role": "user", "content": "edited"}]
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await mirror.start_web_mirror("!room", edited, "conv")
+    hang = False
+    await mirror.start_web_mirror("!room", edited, "conv")
+
+    assert matrix.texts(root).count("↩️ changed in the browser") == 1
+    assert matrix.user_posts == ["old", "edited"]
+
+
+@pytest.mark.asyncio
+async def test_start_cut_off_after_thread_creation_reuses_the_thread(tmp_path) -> None:
+    manager, _, matrix, _ = make_manager(tmp_path)
+
+    async def hang_title(ts: str, text: str, room_id: str | None = None) -> None:
+        await asyncio.Event().wait()
+
+    real_edit = matrix.edit_top_level
+    matrix.edit_top_level = hang_title
+    history = [{"role": "user", "content": "hello"}]
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await manager.web_mirror.start_web_mirror("!room", history, "conv")
+    matrix.edit_top_level = real_edit
+
+    root, _ = await manager.web_mirror.start_web_mirror("!room", history, "conv")
+
+    assert [event for event, text, _ in matrix.posts if "New Chat" in text] == [root]
+    assert matrix.user_posts == ["hello"]

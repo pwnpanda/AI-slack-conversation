@@ -131,15 +131,30 @@ class WebMirror:
         thread_root: str,
         messages: list[dict[str, Any]],
     ) -> None:
-        """Post what is new since the last snapshot, then record the request as the snapshot.
+        """Post what is new since the last snapshot, recording each posted prefix as it goes.
 
         Saving here keeps an interrupted stream (no finish) from posting the prompt again.
+        Saving after every message keeps a start cut off by the proxy's timeout from
+        posting the same messages again: the next request posts only the rest.
         """
         diff = diff_history(self._previous_history(room_id, thread_root), messages)
+        posted = len(messages) - len(diff.new_messages)
         if diff.diverged:
             await self._matrix.post_in_thread(thread_root, _CHANGED_NOTE, room_id=room_id)
+            self._save_browser_history(room_id, thread_root, messages[:posted])
         for message in diff.new_messages:
             await self._post_browser_message(room_id, thread_root, message)
+            posted += 1
+            self._save_browser_history(room_id, thread_root, messages[:posted])
+        self._save_browser_history(room_id, thread_root, messages)
+
+    def _save_browser_history(
+        self,
+        room_id: str,
+        thread_root: str,
+        messages: list[dict[str, Any]],
+    ) -> None:
+        # The browser wins: what Matrix shows of its history replaces the stored one.
         self._store.replace_messages(room_id, thread_root, messages)
         self._store.save_browser_snapshot(room_id, thread_root, messages)
 
@@ -210,6 +225,9 @@ class WebMirror:
             top_level_text(_WEB_PLACEHOLDER_NAME, _WEB_SOURCE, "active", "local"),
             room_id=room_id,
         )
+        # Recorded before anything else is awaited, so a start cut off later in this request
+        # reuses the thread instead of opening another one.
+        self._store.create(room_id, thread_root)
         if conversation_id:
             self._store.save_web_thread(conversation_id, room_id, thread_root)
         return thread_root
