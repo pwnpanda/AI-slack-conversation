@@ -185,3 +185,40 @@ async def test_run_tool_http_error_raises(aiohttp_server) -> None:
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
         await client.run_tool(ToolCall("c1", "read_file", "{}"))
+
+
+async def _raw_tools_client(aiohttp_server, **kwargs) -> LocalLlamaClient:
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(**kwargs)
+
+    app = web.Application()
+    app.router.add_post("/tools", handler)
+    app.router.add_get("/tools", handler)
+    server = await aiohttp_server(app)
+    return LocalLlamaClient(str(server.make_url("/v1")), "secret", "local")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"text": "{}", "content_type": "application/json"},
+        {"text": "[1]", "content_type": "application/json"},
+        {"text": "not json", "content_type": "text/plain"},
+        {"text": "not json", "content_type": "application/json"},
+    ],
+)
+async def test_run_tool_malformed_response_raises(aiohttp_server, kwargs: dict) -> None:
+    client = await _raw_tools_client(aiohttp_server, **kwargs)
+
+    with pytest.raises(RuntimeError, match="run tool read_file"):
+        await client.run_tool(ToolCall("c1", "read_file", "{}"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ['[{"tool": "x"}]', '[{"definition": "x"}]', '{"a": 1}'])
+async def test_list_tools_malformed_entry_raises(aiohttp_server, body: str) -> None:
+    client = await _raw_tools_client(aiohttp_server, text=body, content_type="application/json")
+
+    with pytest.raises(RuntimeError, match="list local tools"):
+        await client.list_tools()

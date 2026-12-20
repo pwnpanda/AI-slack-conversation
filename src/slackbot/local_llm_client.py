@@ -59,8 +59,16 @@ class LocalLlamaClient:
             session.get(f"{self._root_url}/tools", headers=self._headers()) as response,
         ):
             await self._raise_for_status(response, "list local tools")
-            entries = await response.json()
-        return [entry["definition"] for entry in entries]
+            entries = await self._read_json(response, "list local tools")
+        if not isinstance(entries, list):
+            raise RuntimeError(f"Failed to list local tools: expected a list, got {entries!r}")
+        definitions = []
+        for entry in entries:
+            definition = entry.get("definition") if isinstance(entry, dict) else None
+            if not isinstance(definition, dict):
+                raise RuntimeError(f"Failed to list local tools: bad entry {entry!r}")
+            definitions.append(definition)
+        return definitions
 
     async def stream_turn(
         self,
@@ -111,11 +119,23 @@ class LocalLlamaClient:
                 json={"tool": call.name, "params": params},
             ) as response,
         ):
-            await self._raise_for_status(response, f"run tool {call.name}")
-            result = await response.json()
+            operation = f"run tool {call.name}"
+            await self._raise_for_status(response, operation)
+            result = await self._read_json(response, operation)
+        if not isinstance(result, dict):
+            raise RuntimeError(f"Failed to {operation}: unexpected response {result!r}")
         if "error" in result:
             return str(result["error"]), True
-        return str(result.get("plain_text_response", "")), False
+        if "plain_text_response" not in result:
+            raise RuntimeError(f"Failed to {operation}: unexpected response {result!r}")
+        return str(result["plain_text_response"]), False
+
+    @staticmethod
+    async def _read_json(response: aiohttp.ClientResponse, operation: str) -> Any:
+        try:
+            return await response.json(content_type=None)
+        except ValueError as exc:
+            raise RuntimeError(f"Failed to {operation}: response is not JSON: {exc}") from exc
 
     def _headers(self) -> dict[str, str]:
         return {
