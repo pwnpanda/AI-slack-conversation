@@ -1,6 +1,7 @@
 """Matrix text for local-model tool calls, results and approval requests."""
 
 import json
+import re
 from typing import Any
 
 from slackbot.local_llm_stream import ToolCall
@@ -26,8 +27,14 @@ def _command(arguments: Any) -> str | None:
 
 
 def _code_block(text: str) -> str:
-    # A zero-width space keeps tool output from closing the block early.
-    return "```\n" + text.replace("```", "`\u200b``") + "\n```"
+    # A zero-width space between backticks keeps any text from closing the block early.
+    return "```\n" + re.sub("`(?=`)", "`\u200b", text) + "\n```"
+
+
+def _scalar(value: Any) -> str:
+    if isinstance(value, str) and value.isprintable():
+        return value
+    return json.dumps(value, ensure_ascii=False)
 
 
 def tool_line(call: ToolCall) -> str:
@@ -55,25 +62,31 @@ def tool_result(text: str, is_error: bool) -> str:
     return f"❌ tool error\n{block}" if is_error else block
 
 
-def _argument_lines(raw: str, arguments: Any) -> list[str]:
+def _argument_blocks(raw: str, arguments: Any) -> list[str]:
     if arguments is _UNPARSEABLE:
         return [_code_block(raw)]
     command = _command(arguments)
     if command is None:
         return [_code_block(json.dumps(arguments, ensure_ascii=False, indent=2))]
-    lines = [_code_block(command)]
-    if "cwd" in arguments:
-        lines.append(f"cwd: {arguments['cwd']}")
+    blocks = [_code_block(command)]
     rest = {key: value for key, value in arguments.items() if key not in ("command", "cwd")}
     if rest:
-        lines.append(_code_block(json.dumps(rest, ensure_ascii=False, indent=2)))
-    return lines
+        blocks.append(_code_block(json.dumps(rest, ensure_ascii=False, indent=2)))
+    return blocks
 
 
 def approval_request(call: ToolCall) -> str:
-    """Return the full approval request for a tool call that needs Robin's ``y``."""
-    lines = [f"🔐 {call.name} wants to run:"]
-    lines.extend(_argument_lines(call.arguments, _parse_arguments(call.arguments)))
+    """Return the full approval request for a tool call that needs Robin's ``y``.
+
+    Every model-controlled value sits inside a code block, so Matrix's Markdown/HTML
+    rendering cannot hide or restyle any part of the request.
+    """
+    arguments = _parse_arguments(call.arguments)
+    header = [f"tool: {_scalar(call.name)}"]
+    if _command(arguments) is not None and "cwd" in arguments:
+        header.append(f"cwd: {_scalar(arguments['cwd'])}")
+    lines = ["🔐 approval needed", _code_block("\n".join(header))]
+    lines.extend(_argument_blocks(call.arguments, arguments))
     lines.append("reply `y` to run, `n` to refuse")
     return "\n".join(lines)
 
@@ -84,6 +97,10 @@ def approval_cancelled(reason: str) -> str:
 
 def not_run(call: ToolCall, result: str) -> str:
     return f"🚫 {call.name} · {result}"
+
+
+def nothing_to_approve() -> str:
+    return "🔐 nothing is waiting for approval"
 
 
 def round_limit(rounds: int) -> str:

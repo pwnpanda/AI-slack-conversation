@@ -8,6 +8,7 @@ from slackbot.local_tool_messages import (
     tool_line,
     tool_result,
 )
+from slackbot.matrix_io import _render_html
 
 
 def test_tool_line_shows_command() -> None:
@@ -95,3 +96,30 @@ def test_approval_cancelled_text() -> None:
     assert approval_cancelled("bot restarted") == (
         "🔐 approval cancelled (bot restarted); nothing was run"
     )
+
+
+def test_approval_request_keeps_model_values_inside_code() -> None:
+    arguments = {
+        "command": "rm -rf /tmp/x ````\n```\n**safe**",
+        "cwd": "/root <!-- `` </code> <details>",
+        "note": "<!--",
+    }
+    call = ToolCall("c1", "wsl_sudo_ask<!--", json.dumps(arguments))
+
+    text = approval_request(call)
+    html = _render_html(text)
+
+    assert "<!--" not in html
+    assert "<details>" not in html
+    assert "<strong>" not in html
+    assert "&lt;!--" in html
+    assert "rm -rf /tmp/x" in html
+    assert "/root &lt;!--" in html
+    assert html.count("<pre>") == 3
+    assert html.rstrip().endswith("<code>n</code> to refuse</p>")
+
+
+def test_approval_request_quotes_non_text_cwd() -> None:
+    call = ToolCall("c1", "wsl_sudo_ask", json.dumps({"command": "ls", "cwd": ["a\nb"]}))
+
+    assert 'cwd: ["a\\nb"]' in approval_request(call)
