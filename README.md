@@ -174,6 +174,11 @@ with `↩️ changed in the browser`. The browser's history is persisted with th
 Matrix can continue the conversation. Non-browser API requests are not mirrored unless they include
 `X-Matrix-Mirror: true`.
 
+The browser never waits on Matrix beyond a short bound: when the mirror cannot start within 5
+seconds (homeserver slow or down) the request is proxied unmirrored, live edits of the answer run
+beside the stream, and the final mirror update happens after the last byte was sent. Request
+bodies up to 256 MiB (pasted images and files) are accepted.
+
 Web thread headers use the same convention as agent sessions:
 `🟢 Local: <title>  ·  llama.cpp Web UI`. A new thread initially uses `New Chat`, then the bot
 edits it to the first non-empty line of the conversation's first user message. Prompts appear

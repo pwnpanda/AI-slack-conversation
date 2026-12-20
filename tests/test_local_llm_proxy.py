@@ -49,7 +49,12 @@ class FakeMirror:
         self.finishes.append((room_id, thread_root, response_event, messages, reply))
 
 
-async def _proxy_client(aiohttp_server, mirror: FakeMirror) -> TestClient:
+async def _proxy_client(
+    aiohttp_server,
+    mirror: FakeMirror,
+    mirror_timeout_seconds: float = 5.0,
+    chunk_delay: float = 0.0,
+) -> TestClient:
     async def completion(request: web.Request) -> web.StreamResponse:
         assert request.headers["Authorization"] == "Bearer secret"
         assert "X-Matrix-Mirror" not in request.headers
@@ -58,6 +63,7 @@ async def _proxy_client(aiohttp_server, mirror: FakeMirror) -> TestClient:
         for content in ("one", " two"):
             data = {"choices": [{"delta": {"content": content}}]}
             await response.write(f"data: {json.dumps(data)}\n\n".encode())
+            await asyncio.sleep(chunk_delay)
         await response.write(b"data: [DONE]\n\n")
         return response
 
@@ -68,7 +74,12 @@ async def _proxy_client(aiohttp_server, mirror: FakeMirror) -> TestClient:
     backend.router.add_post("/v1/chat/completions", completion)
     backend.router.add_get("/", index)
     backend_server = await aiohttp_server(backend)
-    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), mirror, "!room")
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")),
+        mirror,
+        "!room",
+        mirror_timeout_seconds=mirror_timeout_seconds,
+    )
     server = TestServer(proxy.make_app())
     client = TestClient(server)
     await client.start_server()
@@ -427,3 +438,109 @@ async def test_request_body_over_one_mib_is_forwarded(aiohttp_server) -> None:
 
     assert response.status == 200
     assert mirror.starts[0][1][0]["content"] == pasted
+
+
+@dataclass
+class StalledMirror(FakeMirror):
+    """A mirror whose Matrix calls never return, like nio retrying a dead homeserver."""
+
+    stall_start: bool = False
+
+    async def start_web_mirror(
+        self,
+        room_id: str,
+        messages: list[dict[str, Any]],
+        conversation_id: str | None,
+    ) -> tuple[str, str]:
+        ids = await super().start_web_mirror(room_id, messages, conversation_id)
+        if self.stall_start:
+            await asyncio.Event().wait()
+        return ids
+
+    async def update_web_mirror(self, room_id: str, response_event: str, answer: str) -> None:
+        await super().update_web_mirror(room_id, response_event, answer)
+        await asyncio.Event().wait()
+
+    async def finish_web_mirror(
+        self,
+        room_id: str,
+        thread_root: str,
+        response_event: str,
+        messages: list[dict[str, Any]],
+        reply: dict[str, Any],
+    ) -> None:
+        await super().finish_web_mirror(room_id, thread_root, response_event, messages, reply)
+        await asyncio.Event().wait()
+
+
+async def _timed_browser_stream(client: TestClient, seconds: float) -> tuple[int, str]:
+    async with asyncio.timeout(seconds):
+        response = await client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer secret", "Sec-Fetch-Site": "same-origin"},
+            json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        return response.status, await response.text()
+
+
+@pytest.mark.asyncio
+async def test_stalled_mirror_start_times_out_and_stream_proceeds(aiohttp_server) -> None:
+    mirror = StalledMirror(stall_start=True)
+    client = await _proxy_client(aiohttp_server, mirror, mirror_timeout_seconds=0.1)
+    try:
+        status, body = await _timed_browser_stream(client, 2)
+    finally:
+        await client.close()
+
+    assert status == 200
+    assert "data: [DONE]" in body
+    assert len(mirror.starts) == 1
+    assert mirror.updates == []
+    assert mirror.finishes == []
+
+
+@pytest.mark.asyncio
+async def test_stalled_mirror_edits_never_hold_back_the_stream(aiohttp_server) -> None:
+    mirror = StalledMirror()
+    client = await _proxy_client(aiohttp_server, mirror, mirror_timeout_seconds=1, chunk_delay=0.05)
+    try:
+        # Well under the mirror timeout: no byte waited for the hanging edit or finish.
+        status, body = await _timed_browser_stream(client, 0.5)
+    finally:
+        async with asyncio.timeout(3):
+            await client.close()
+
+    assert status == 200
+    assert "data: [DONE]" in body
+    assert len(mirror.updates) == 1
+    assert len(mirror.finishes) == 1
+
+
+@pytest.mark.asyncio
+async def test_stalled_mirror_finish_never_holds_back_a_buffered_answer(aiohttp_server) -> None:
+    async def completion(_request: web.Request) -> web.Response:
+        return web.json_response({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    backend = web.Application()
+    backend.router.add_post("/v1/chat/completions", completion)
+    backend_server = await aiohttp_server(backend)
+    mirror = StalledMirror()
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")), mirror, "!room", mirror_timeout_seconds=1
+    )
+    client = TestClient(TestServer(proxy.make_app()))
+    await client.start_server()
+    try:
+        async with asyncio.timeout(0.5):
+            response = await client.post(
+                "/v1/chat/completions",
+                headers={"Sec-Fetch-Site": "same-origin"},
+                json={"messages": [{"role": "user", "content": "hi"}]},
+            )
+            body = await response.json()
+    finally:
+        async with asyncio.timeout(3):
+            await client.close()
+
+    assert body["choices"][0]["message"]["content"] == "ok"
+    assert mirror.finishes[0][4] == {"role": "assistant", "content": "ok"}

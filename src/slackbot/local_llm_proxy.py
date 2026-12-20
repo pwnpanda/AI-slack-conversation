@@ -6,7 +6,7 @@ import asyncio
 import codecs
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -31,6 +31,7 @@ _HOP_BY_HOP_HEADERS = {
 
 
 _STOPPED = "⏹ stopped"
+_EDIT_INTERVAL_SECONDS = 0.75
 # aiohttp's 1 MiB default rejects chats with pasted images or files with 413.
 _MAX_REQUEST_BYTES = 256 * 1024**2
 
@@ -67,13 +68,55 @@ class _Mirror:
     messages: list[dict[str, Any]]
 
 
-class LocalLlmProxy:
-    """Proxy llama.cpp and mirror browser-originated chat completions."""
+class _LiveEdits:
+    """Edits of the answer placeholder that never hold back the byte stream.
 
-    def __init__(self, backend_url: str, mirror: _MirrorProto, room_id: str) -> None:
+    At most one edit is in flight and edits start at most every ``_EDIT_INTERVAL_SECONDS``;
+    text offered meanwhile is dropped, because a later offer or the finish carries the
+    newer answer.
+    """
+
+    def __init__(self, edit: Callable[[str], Awaitable[None]]) -> None:
+        self._edit = edit
+        self._task: asyncio.Task[None] | None = None
+        self._last_start = float("-inf")
+
+    def offer(self, text: str) -> None:
+        """Start an edit with ``text`` unless one is in flight or started too recently."""
+        now = asyncio.get_running_loop().time()
+        if now - self._last_start < _EDIT_INTERVAL_SECONDS:
+            return
+        if self._task is not None and not self._task.done():
+            return
+        self._task = asyncio.create_task(self._edit(text))
+        self._last_start = now
+
+    async def stop(self) -> None:
+        """Cancel the edit in flight so it cannot land after the final text."""
+        if self._task is None:
+            return
+        self._task.cancel()
+        await asyncio.wait([self._task])
+
+
+class LocalLlmProxy:
+    """Proxy llama.cpp and mirror browser-originated chat completions.
+
+    Bytes to the browser never wait on Matrix: starting the mirror and finishing it are
+    bounded by ``mirror_timeout_seconds``, and live edits run beside the stream.
+    """
+
+    def __init__(
+        self,
+        backend_url: str,
+        mirror: _MirrorProto,
+        room_id: str,
+        mirror_timeout_seconds: float = 5.0,
+    ) -> None:
         self._backend_url = backend_url.removesuffix("/v1").rstrip("/")
         self._mirror = mirror
         self._room_id = room_id
+        self._mirror_timeout_seconds = mirror_timeout_seconds
         self._session: aiohttp.ClientSession | None = None
 
     def make_app(self) -> web.Application:
@@ -120,14 +163,26 @@ class LocalLlmProxy:
         messages: list[dict[str, Any]],
         conversation_id: str | None,
     ) -> _Mirror | None:
-        try:
-            ids = await self._mirror.start_web_mirror(self._room_id, messages, conversation_id)
-        except Exception:
-            log.exception("failed to start web UI Matrix mirror")
-            return None
+        start = self._mirror.start_web_mirror(self._room_id, messages, conversation_id)
+        ids = await self._bounded("start", start)
         if ids is None:
             return None
         return _Mirror(thread_root=ids[0], response_event=ids[1], messages=messages)
+
+    async def _bounded[T](self, step: str, mirror_call: Awaitable[T]) -> T | None:
+        """Await one mirror step for at most the mirror timeout; None when it failed."""
+        try:
+            async with asyncio.timeout(self._mirror_timeout_seconds):
+                return await mirror_call
+        except TimeoutError:
+            log.warning(
+                "web UI Matrix mirror %s took over %.1f s; skipped",
+                step,
+                self._mirror_timeout_seconds,
+            )
+        except Exception:
+            log.exception("failed to %s web UI Matrix mirror", step)
+        return None
 
     async def _stream_response(
         self,
@@ -143,24 +198,33 @@ class LocalLlmProxy:
         await response.prepare(request)
         stream = StreamAccumulator()
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        last_edit = 0.0
+        edits = self._live_edits(mirror)
         try:
             async for chunk in backend.content.iter_any():
                 await response.write(chunk)
                 additions = stream.feed(decoder.decode(chunk))
-                now = asyncio.get_running_loop().time()
-                if mirror is not None and additions and now - last_edit >= 0.75:
-                    await self._update_mirror(mirror.response_event, stream.content)
-                    last_edit = now
+                if edits is not None and additions:
+                    edits.offer(stream.content)
             await response.write_eof()
         except BaseException:
-            # Browser stop, client disconnect or backend drop: don't leave "…" behind.
-            if mirror is not None:
-                await self._update_mirror(mirror.response_event, _STOPPED)
+            if mirror is not None and edits is not None:
+                await edits.stop()
+                # Browser stop, client disconnect or backend drop: don't leave "…" behind.
+                await self._bounded("stop", self._update_mirror(mirror.response_event, _STOPPED))
             raise
-        if mirror is not None:
+        if mirror is not None and edits is not None:
+            await edits.stop()
             await self._finish_mirror(mirror, stream.assistant_message())
         return response
+
+    def _live_edits(self, mirror: _Mirror | None) -> _LiveEdits | None:
+        if mirror is None:
+            return None
+
+        async def edit(text: str) -> None:
+            await self._update_mirror(mirror.response_event, text)
+
+        return _LiveEdits(edit)
 
     async def _buffered_response(
         self,
@@ -169,14 +233,18 @@ class LocalLlmProxy:
         mirror: _Mirror | None,
     ) -> web.Response:
         body = await backend.read()
-        if mirror is not None:
-            await self._finish_mirror(mirror, _json_reply(body))
-        return web.Response(
+        response = web.Response(
             body=body,
             status=backend.status,
             reason=backend.reason,
             headers=_response_headers(backend.headers),
         )
+        # Send the answer before touching Matrix.
+        await response.prepare(request)
+        await response.write_eof()
+        if mirror is not None:
+            await self._finish_mirror(mirror, _json_reply(body))
+        return response
 
     async def _update_mirror(self, response_event: str, answer: str) -> None:
         try:
@@ -185,16 +253,14 @@ class LocalLlmProxy:
             log.exception("failed to update web UI Matrix mirror")
 
     async def _finish_mirror(self, mirror: _Mirror, reply: dict[str, Any]) -> None:
-        try:
-            await self._mirror.finish_web_mirror(
-                self._room_id,
-                mirror.thread_root,
-                mirror.response_event,
-                mirror.messages,
-                reply,
-            )
-        except Exception:
-            log.exception("failed to finish web UI Matrix mirror")
+        finish = self._mirror.finish_web_mirror(
+            self._room_id,
+            mirror.thread_root,
+            mirror.response_event,
+            mirror.messages,
+            reply,
+        )
+        await self._bounded("finish", finish)
 
 
 def _forward_headers(headers: Mapping[str, str]) -> dict[str, str]:
