@@ -1,13 +1,18 @@
-"""Claude's AskUserQuestion form, answered from a Matrix reply.
+"""Claude's AskUserQuestion form, answered from Matrix replies.
 
 The form is a TUI: one tab per question, plus a Submit tab when there is
 more than one question. Typing a digit would land in the free-text field,
 so a reply is translated into key presses instead:
 
 - single choice: Down to the option, Enter (which also moves to the next tab)
-- free text: Down past the listed options to "Type something else", type, Enter
-- multiple choice: Down to each option and Space to tick it, then Right
-- Submit tab (several questions) or Submit entry (one pick-any question): Enter
+- pick-any: Down to each option and Space to tick it, then Right
+- own words: Down past the listed options to "Type something else", type,
+  Enter; on a pick-any question one more Enter leaves its Next/Submit entry
+- Submit tab (several questions) or Submit entry (ticked pick-any): Enter
+
+Each reply answers the next unanswered question, so the form can be
+filled in one message per question; several answers can also go in one
+reply, one per line or as numbers on one line.
 """
 
 from __future__ import annotations
@@ -95,47 +100,57 @@ def format_questions(questions: tuple[Question, ...]) -> str:
             lines.append(f"  {index}. {label} — {desc}" if desc else f"  {index}. {label}")
         lines.append("")
     if len(questions) == 1:
-        lines.append("_Reply with the option number, or write your own answer._")
+        lines.append("_Reply with the option number, or answer in your own words._")
     else:
         lines.append(
-            "_Reply with one answer per line (a number, numbers for pick-any, or your own "
-            "words), or all numbers on one line like `2 1 1,3`._"
+            "_Answer one question per reply, in order: an option number, numbers like "
+            "`1,3` for pick-any, or your own words. Several at once also works: one answer "
+            "per line, or all numbers on one line like `2 1 1,3`._"
         )
     lines.append("_Reply `cancel` to dismiss the form._")
     return "\n".join(lines)
 
 
-def plan_answer(reply: str, questions: tuple[Question, ...]) -> list[Step] | str:
-    """Translate *reply* into pane input, or return a hint explaining the format."""
-    answers = _split_answers(reply, len(questions))
-    if answers is None:
-        return (
-            f"This form has {len(questions)} questions. Reply with one answer per line, "
-            f"or {len(questions)} numbers on one line."
-        )
+def next_question_hint(questions: tuple[Question, ...], answered: int) -> str:
+    """Tell the user which question their next reply answers."""
+    q = questions[answered]
+    return (
+        f"Answered {answered} of {len(questions)}. Next: **{answered + 1}. "
+        f"{q.header or q.text}** — reply with a number or your own words."
+    )
+
+
+def plan_answer(
+    reply: str, questions: tuple[Question, ...], answered: int = 0
+) -> tuple[list[Step], int]:
+    """Translate *reply* into pane input.
+
+    Returns the steps and how many questions are answered afterwards. The
+    form is submitted with the step that answers the last question.
+    """
+    remaining = questions[answered:]
     steps: list[Step] = []
-    for q, answer in zip(questions, answers, strict=True):
-        planned = _plan_multi(q, answer) if q.multi else _plan_single(q, answer)
-        if isinstance(planned, str):
-            return planned
-        steps.extend(planned)
-    # A form with several questions ends on a Submit tab, and a lone pick-any
-    # question ends on a Submit entry; both need a final Enter.
-    if len(questions) > 1 or questions[0].multi:
+    for q, answer in zip(remaining, _split_answers(reply, len(remaining)), strict=False):
+        steps.extend(_plan_multi(q, answer) if q.multi else _plan_single(q, answer))
+        answered += 1
+    finished = answered == len(questions)
+    # The Submit tab of a multi-question form, and the Submit entry a ticked
+    # lone pick-any question ends on, both need a final Enter. Every other
+    # answer path has already submitted with its own Enter.
+    ends_on_submit = len(questions) > 1 or steps[-1] == Keys(_TICKS_DONE)
+    if finished and ends_on_submit:
         steps.append(Keys(("Enter",)))
-    return steps
+    return steps, answered
 
 
-def _split_answers(reply: str, count: int) -> list[str] | None:
+def _split_answers(reply: str, remaining: int) -> list[str]:
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
-    if len(lines) == count:
+    if remaining > 1 and len(lines) == remaining:
         return lines
-    if len(lines) != 1:
-        return None
-    tokens = lines[0].split()
-    if len(tokens) == count and all(_NUMBER_LIST.match(t) for t in tokens):
+    tokens = " ".join(lines).split()
+    if remaining > 1 and len(tokens) == remaining and all(_NUMBER_LIST.match(t) for t in tokens):
         return tokens
-    return None
+    return [" ".join(lines)]
 
 
 def _plan_single(q: Question, answer: str) -> list[Step]:
@@ -144,18 +159,27 @@ def _plan_single(q: Question, answer: str) -> list[Step]:
     return [Keys(("Down",) * len(q.options)), Text(answer)]
 
 
-def _plan_multi(q: Question, answer: str) -> list[Step] | str:
-    hint = f"{q.header or q.text}: pick option numbers 1 to {len(q.options)}, e.g. `1,3`."
-    if not _NUMBER_LIST.match(answer):
-        return hint
-    picks = sorted({int(n) for n in re.split(r"[,+ ]+", answer)})
-    if picks[0] < 1 or picks[-1] > len(q.options):
-        return hint
+_TICKS_DONE = ("Right",)
+
+
+def _plan_multi(q: Question, answer: str) -> list[Step]:
+    picks = _picks(answer, len(q.options))
+    if picks is None:
+        return [Keys(("Down",) * len(q.options)), Text(answer), Keys(("Enter",))]
     keys: list[str] = []
     cursor = 1
     for pick in picks:
         keys.extend(["Down"] * (pick - cursor))
         keys.append("Space")
         cursor = pick
-    keys.append("Right")
-    return [Keys(tuple(keys))]
+    return [Keys(tuple(keys)), Keys(_TICKS_DONE)]
+
+
+def _picks(answer: str, option_count: int) -> list[int] | None:
+    """Option numbers in *answer*, or None if it is not a list of valid numbers."""
+    if not _NUMBER_LIST.match(answer):
+        return None
+    picks = sorted({int(n) for n in re.split(r"[,+ ]+", answer)})
+    if picks[0] < 1 or picks[-1] > option_count:
+        return None
+    return picks

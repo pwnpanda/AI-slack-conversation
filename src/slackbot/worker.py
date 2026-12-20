@@ -22,6 +22,7 @@ from slackbot.question_form import (
     Step,
     Text,
     format_questions,
+    next_question_hint,
     parse_questions,
     plan_answer,
     questions_to_json,
@@ -248,9 +249,10 @@ class Worker:
                 room_id=room_id,
             )
             return
-        pending = parse_questions(self._reg.get_pending_question(self._sid))
-        if pending:
-            await self._answer_form(sess, pending, text, msg_ts)
+        form = self._reg.get_pending_question(self._sid) or {}
+        questions = parse_questions(form.get("questions"))
+        if questions:
+            await self._answer_form(sess, questions, int(form.get("answered") or 0), text, msg_ts)
             return
         try:
             await self._actuator.deliver(sess.zellij_session, sess.zellij_pane_id, text)
@@ -262,24 +264,23 @@ class Worker:
         await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
 
     async def _answer_form(
-        self, sess: Any, questions: tuple[Question, ...], text: str, msg_ts: str
+        self,
+        sess: Any,
+        questions: tuple[Question, ...],
+        answered: int,
+        text: str,
+        msg_ts: str,
     ) -> None:
-        """Answer an open AskUserQuestion form by driving its TUI.
+        """Answer the open AskUserQuestion form by driving its TUI.
 
-        A reply that doesn't fit the form gets a hint and is NOT typed: any
-        keystroke would land in the form and could pick an answer by accident.
+        Each reply answers the next unanswered question (or several, see
+        plan_answer); the form is submitted once the last one is answered.
         """
-        room_id = sess.matrix_room_id
         if text.strip().lower() in CANCEL_REPLIES:
-            steps: list[Step] | str = [Keys(("Esc",))]
+            steps: list[Step] = [Keys(("Esc",))]
+            answered = len(questions)
         else:
-            steps = plan_answer(text, questions)
-        if isinstance(steps, str):
-            await self._matrix.post_in_thread(
-                sess.matrix_thread_root or "", f"⚠️ {steps}", room_id=room_id
-            )
-            await self._matrix.react(msg_ts, "warning", room_id=room_id)
-            return
+            steps, answered = plan_answer(text, questions, answered)
         session, pane = sess.zellij_session, sess.zellij_pane_id
         try:
             for step in steps:
@@ -290,9 +291,17 @@ class Worker:
         except Exception as exc:
             await self._report_delivery_failure(sess, msg_ts, exc)
             return
+        await self._matrix.react(msg_ts, "white_check_mark", room_id=sess.matrix_room_id)
+        if answered < len(questions):
+            self._reg.set_pending_question(self._sid, questions_to_json(questions), answered)
+            await self._matrix.post_in_thread(
+                sess.matrix_thread_root or "",
+                next_question_hint(questions, answered),
+                room_id=sess.matrix_room_id,
+            )
+            return
         self._reg.clear_pending_question(self._sid)
         await self._mark_pending_notification_resolved()
-        await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
 
     async def _report_delivery_failure(self, sess: Any, msg_ts: str, exc: Exception) -> None:
         await self._matrix.post_in_thread(

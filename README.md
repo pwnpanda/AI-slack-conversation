@@ -257,7 +257,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Name reclaim: new session adopting an existing name reuses the same thread
 - Reply routing: thread reply → `zellij action write-chars` into the originating pane
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
-- Claude's AskUserQuestion forms are posted to the thread by a `PreToolUse` hook (`hooks/question.sh`); a reply with one answer per line (option number, `1,3` for pick-any, or free text), all numbers on one line, or `cancel` is turned into the form's key presses. A reply that doesn't fit the form gets a hint and is not typed
+- Claude's AskUserQuestion forms are posted to the thread by a `PreToolUse` hook (`hooks/question.sh`). Each reply answers the next question (option number, `1,3` for pick-any, or your own words, also on pick-any questions) and the bot names the next one; several answers can go in one reply, one per line or as numbers on one line. `cancel` dismisses the form. Replies are turned into the form's key presses
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that

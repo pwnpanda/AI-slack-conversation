@@ -35,9 +35,9 @@ _Top-level message in the room:_
 _Reply inside a session's thread:_
 - any text — typed into that session's pane
 - in a `/local` thread, any text continues the local-model conversation
-- while Claude shows a ❓ question form — one answer per line (an option number,
-  `1,3` for pick-any, or your own words), all numbers on one line (`2 1 1,3`),
-  or `cancel`
+- while Claude shows a ❓ question form — answers the next question: an option
+  number, `1,3` for pick-any, or your own words; several at once one per line or
+  as numbers on one line (`2 1 1,3`); `cancel` dismisses the form
 - `/del` or `/delete` — delete the whole thread
 - `/help` or `/?` — show this list
 

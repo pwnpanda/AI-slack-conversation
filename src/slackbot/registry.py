@@ -356,21 +356,23 @@ class Registry:
         except (ValueError, TypeError):
             return None
 
-    def set_pending_question(self, cc_session_id: str, questions: list[dict]) -> None:
+    def set_pending_question(
+        self, cc_session_id: str, questions: list[dict], answered: int = 0
+    ) -> None:
         """Persist the AskUserQuestion form CC is showing (its `questions`
-        input). Reply routing reads this so a reply drives the form's TUI
-        instead of being typed into it."""
+        input) and how many of its questions are answered. Reply routing
+        reads this so a reply drives the form's TUI instead of being typed
+        into it."""
         import json as _json
 
-        payload = _json.dumps(questions)
+        payload = _json.dumps({"questions": questions, "answered": answered})
         self._c().execute(
             "UPDATE sessions SET pending_question = ? WHERE cc_session_id = ?",
             (payload, cc_session_id),
         )
 
-    def get_pending_question(self, cc_session_id: str) -> list | None:
-        """Read pending_question WITHOUT clearing, so a reply that doesn't fit
-        the form leaves it open for the next attempt."""
+    def get_pending_question(self, cc_session_id: str) -> dict | None:
+        """Read the open form ({"questions", "answered"}) without clearing it."""
         import json as _json
 
         row = (

@@ -553,7 +553,9 @@ async def test_question_event_posts_form_and_remembers_it(tmp_db_path: str) -> N
     [(_, text)] = matrix.posts
     assert text.startswith("[Claude] ❓ ")
     assert "Which color?" in text and "3. Fish" in text
-    assert parse_questions(reg.get_pending_question("s1")) == parse_questions(_FORM)
+    assert parse_questions((reg.get_pending_question("s1") or {})["questions"]) == parse_questions(
+        _FORM
+    )
     reg.close()
 
 
@@ -586,7 +588,8 @@ async def test_reply_answers_open_form_with_keys(tmp_db_path: str) -> None:
     assert actuator.deliveries == []
     assert actuator.key_deliveries == [
         ("main", "13", ["Down", "Enter"]),
-        ("main", "13", ["Space", "Down", "Down", "Space", "Right"]),
+        ("main", "13", ["Space", "Down", "Down", "Space"]),
+        ("main", "13", ["Right"]),
         ("main", "13", ["Enter"]),
     ]
     assert reg.get_pending_question("s1") is None
@@ -612,9 +615,7 @@ async def test_free_text_answer_is_typed_into_the_form(tmp_db_path: str) -> None
 
 
 @pytest.mark.asyncio
-async def test_reply_that_does_not_fit_the_form_gets_a_hint_and_types_nothing(
-    tmp_db_path: str,
-) -> None:
+async def test_sentence_answers_current_question_and_names_the_next(tmp_db_path: str) -> None:
     from slackbot.registry import Registry
 
     reg = Registry(tmp_db_path)
@@ -622,14 +623,32 @@ async def test_reply_that_does_not_fit_the_form_gets_a_hint_and_types_nothing(
     _bound_session(reg, "s1")
     reg.set_pending_question("s1", _FORM)
     matrix, actuator = await _run_worker(
-        reg, [{"kind": "matrix_reply", "text": "Did you stop?", "msg_ts": "$M1"}]
+        reg, [{"kind": "matrix_reply", "text": "Green, but darker", "msg_ts": "$M1"}]
     )
 
-    assert actuator.deliveries == []
-    assert actuator.key_deliveries == []
-    assert any("2 questions" in text for _, text in matrix.posts)
-    assert ("$M1", "warning") in matrix.reacts
-    assert reg.get_pending_question("s1") == _FORM
+    assert actuator.key_deliveries == [("main", "13", ["Down", "Down"])]
+    assert actuator.deliveries == [("main", "13", "Green, but darker")]
+    assert (reg.get_pending_question("s1") or {})["answered"] == 1
+    assert any("Next: **2. Pets**" in text for _, text in matrix.posts)
+    assert ("$M1", "white_check_mark") in matrix.reacts
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_to_last_question_submits_and_closes_the_form(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    reg.set_pending_question("s1", _FORM, answered=1)
+    _, actuator = await _run_worker(
+        reg, [{"kind": "matrix_reply", "text": "only the cat please", "msg_ts": "$M1"}]
+    )
+
+    assert actuator.deliveries == [("main", "13", "only the cat please")]
+    assert actuator.key_deliveries[-2:] == [("main", "13", ["Enter"]), ("main", "13", ["Enter"])]
+    assert reg.get_pending_question("s1") is None
     reg.close()
 
 
@@ -687,5 +706,7 @@ async def test_permission_notice_for_question_form_is_not_posted(tmp_db_path: st
     )
 
     assert len(matrix.posts) == 1
-    assert parse_questions(reg.get_pending_question("s1")) == parse_questions(_FORM)
+    assert parse_questions((reg.get_pending_question("s1") or {})["questions"]) == parse_questions(
+        _FORM
+    )
     reg.close()
