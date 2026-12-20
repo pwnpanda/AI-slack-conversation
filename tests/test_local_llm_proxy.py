@@ -408,3 +408,22 @@ async def test_interrupted_stream_marks_stopped_and_keeps_prompt(aiohttp_server,
     stopped = [text for _, text, _ in matrix.edits if text == "⏹ stopped"]
     assert len(stopped) == 1
     assert matrix.edits[-1][1] == "second try"
+
+
+@pytest.mark.asyncio
+async def test_request_body_over_one_mib_is_forwarded(aiohttp_server) -> None:
+    mirror = FakeMirror()
+    client = await _proxy_client(aiohttp_server, mirror)
+    pasted = "x" * (3 * 1024**2)
+    try:
+        response = await client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer secret", "Sec-Fetch-Site": "same-origin"},
+            json={"messages": [{"role": "user", "content": pasted}], "stream": True},
+        )
+        await response.read()
+    finally:
+        await client.close()
+
+    assert response.status == 200
+    assert mirror.starts[0][1][0]["content"] == pasted

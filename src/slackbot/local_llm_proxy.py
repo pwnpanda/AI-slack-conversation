@@ -31,6 +31,8 @@ _HOP_BY_HOP_HEADERS = {
 
 
 _STOPPED = "⏹ stopped"
+# aiohttp's 1 MiB default rejects chats with pasted images or files with 413.
+_MAX_REQUEST_BYTES = 256 * 1024**2
 
 
 class _MirrorProto(Protocol):
@@ -76,7 +78,7 @@ class LocalLlmProxy:
 
     def make_app(self) -> web.Application:
         """Create the proxy application."""
-        app = web.Application()
+        app = web.Application(client_max_size=_MAX_REQUEST_BYTES)
         app.router.add_route("*", "/{path:.*}", self.handle)
         app.cleanup_ctx.append(self._client_session)
         return app
