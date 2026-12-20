@@ -79,3 +79,16 @@ def test_load_config_enables_local_model(env_full: None, monkeypatch: pytest.Mon
     assert cfg.local_llm.enabled is True
     assert cfg.local_llm.base_url == "http://127.0.0.1:9322/v1"
     assert cfg.local_llm.api_key == "local-secret"
+
+
+def test_tool_policy_path_default_and_override(
+    env_full: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LOCAL_LLM_TOOL_POLICY", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/xdg/config")
+    assert load_config().local_llm.tool_policy_path == (
+        "/xdg/config/claude-slack-bot/local-llm-tools.json"
+    )
+
+    monkeypatch.setenv("LOCAL_LLM_TOOL_POLICY", "/etc/tools.json")
+    assert load_config().local_llm.tool_policy_path == "/etc/tools.json"

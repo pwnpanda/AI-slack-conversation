@@ -18,6 +18,7 @@ class LocalLlmConfig:
     model: str
     history_dir: str
     web_proxy_port: int
+    tool_policy_path: str
 
     @property
     def enabled(self) -> bool:
@@ -77,6 +78,11 @@ def _default_local_history_dir() -> str:
     return str(Path(state) / "claude-slack-bot" / "local-chats")
 
 
+def _default_tool_policy_path() -> str:
+    config_home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return str(Path(config_home) / "claude-slack-bot" / "local-llm-tools.json")
+
+
 def _local_llm_config() -> LocalLlmConfig:
     return LocalLlmConfig(
         base_url=os.environ.get("LOCAL_LLM_BASE_URL") or None,
@@ -84,6 +90,7 @@ def _local_llm_config() -> LocalLlmConfig:
         model=os.environ.get("LOCAL_LLM_MODEL", "qwen4-35b-a3b"),
         history_dir=os.environ.get("LOCAL_LLM_HISTORY_DIR") or _default_local_history_dir(),
         web_proxy_port=int(os.environ.get("LOCAL_LLM_WEB_PROXY_PORT", "9321")),
+        tool_policy_path=os.environ.get("LOCAL_LLM_TOOL_POLICY") or _default_tool_policy_path(),
     )
 
 
