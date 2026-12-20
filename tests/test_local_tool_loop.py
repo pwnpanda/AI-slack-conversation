@@ -266,32 +266,31 @@ async def test_delete_cancels_pending(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_cancel_activity_cancels_pending_and_remaining_calls(tmp_path) -> None:
+async def test_browser_takeover_cancels_pending_and_stores_nothing_more(tmp_path) -> None:
     llama = FakeLlama(turns=[Turn("", [auto_call("c1"), ask_call("c2"), auto_call("c3")])])
     manager, _, matrix, store = make_manager(tmp_path, llama)
     store.create("!room", "$root")
 
     task = asyncio.create_task(manager.reply("!room", "$root", "Go", ROBIN))
     await matrix.wait_post("🔐")
-    manager.cancel_activity("!room", "$root", "browser continued")
+    manager.browser_takeover("!room", "$root", "browser continued")
     await finish(task)
 
-    cancelled = "not run: cancelled (browser continued)"
     assert llama.ran == [auto_call("c1")]
-    assert tool_messages(store) == {"c1": "tool output", "c2": cancelled, "c3": cancelled}
+    # The browser's history replaces the rest; the loop adds nothing after the takeover.
+    assert tool_messages(store) == {"c1": "tool output"}
     assert "🔐 approval cancelled (browser continued); nothing was run" in matrix.texts()
     assert store.pending_approval("!room", "$root") is None
     assert len(llama.requests) == 1
-    assert_every_call_answered_once(store)
 
 
 @pytest.mark.asyncio
-async def test_cancel_activity_clears_stale_pending(tmp_path) -> None:
+async def test_browser_takeover_clears_stale_pending(tmp_path) -> None:
     manager, llama, matrix, store = make_manager(tmp_path)
     store.create("!room", "$root")
     store.save_pending_approval("!room", "$root", {"tool_call_id": "c1", "name": "x"})
 
-    manager.cancel_activity("!room", "$root", "browser continued")
+    manager.browser_takeover("!room", "$root", "browser continued")
     await matrix.wait_post("🔐 approval cancelled (browser continued)")
 
     assert store.pending_approval("!room", "$root") is None
@@ -574,3 +573,81 @@ async def test_turn_answers_tool_calls_abandoned_in_browser(tmp_path) -> None:
         {"role": "tool", "tool_call_id": "b1", "content": "not run: abandoned in the browser"},
         {"role": "user", "content": "next"},
     ]
+
+
+async def _browser_turn(manager, history, answer: str, root: str | None = None) -> str:
+    mirror = manager.web_mirror
+    thread_root, event = await mirror.start_web_mirror("!room", history, "conv")
+    assert root is None or thread_root == root
+    await mirror.finish_web_mirror(
+        "!room", thread_root, event, history, {"role": "assistant", "content": answer}
+    )
+    return thread_root
+
+
+@pytest.mark.asyncio
+async def test_matrix_tool_finishing_after_browser_takeover_writes_nothing(tmp_path) -> None:
+    gate = asyncio.Event()
+    llama = FakeLlama(turns=[Turn("", [auto_call("c1"), auto_call("c2")])], tool_gate=gate)
+    manager, _, _, store = make_manager(tmp_path, llama)
+    prompt = {"role": "user", "content": "hi"}
+    root = await _browser_turn(manager, [prompt], "a")
+    task = asyncio.create_task(manager.reply("!room", root, "Go", ROBIN))
+    async with asyncio.timeout(WAIT_SECONDS):
+        await llama.tool_started.wait()
+
+    browser = [prompt, {"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}]
+    await _browser_turn(manager, browser, "c", root)
+    gate.set()
+    await finish(task)
+
+    snapshot = [*browser, {"role": "assistant", "content": "c"}]
+    assert store.load("!room", root).messages == snapshot
+    assert store.browser_snapshot("!room", root) == snapshot
+    assert llama.ran == [auto_call("c1")]
+
+
+@pytest.mark.asyncio
+async def test_matrix_stream_is_stopped_by_browser_takeover(tmp_path) -> None:
+    llama = FakeLlama(turns=[Turn("late", [auto_call("c1")])], stream_gate=asyncio.Event())
+    manager, _, matrix, store = make_manager(tmp_path, llama)
+    prompt = {"role": "user", "content": "hi"}
+    root = await _browser_turn(manager, [prompt], "a")
+    task = asyncio.create_task(manager.reply("!room", root, "Go", ROBIN))
+    async with asyncio.timeout(WAIT_SECONDS):
+        await llama.stream_started.wait()
+
+    browser = [prompt, {"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}]
+    mirror = manager.web_mirror
+    _, event = await mirror.start_web_mirror("!room", browser, "conv")
+    await finish(task)
+
+    assert llama.stream_cancelled is True
+    assert llama.ran == []
+    assert store.load("!room", root).messages == browser
+    await mirror.finish_web_mirror(
+        "!room", root, event, browser, {"role": "assistant", "content": "c"}
+    )
+    assert store.load("!room", root).messages == [*browser, {"role": "assistant", "content": "c"}]
+    assert any(text.startswith("⏹ stopped") for _, text, _ in matrix.edits)
+
+
+@pytest.mark.asyncio
+async def test_matrix_turn_started_during_browser_stream_is_detached_by_finish(tmp_path) -> None:
+    gate = asyncio.Event()
+    llama = FakeLlama(turns=[Turn("", [auto_call("c1")])], tool_gate=gate)
+    manager, _, _, store = make_manager(tmp_path, llama)
+    prompt = {"role": "user", "content": "hi"}
+    mirror = manager.web_mirror
+    root, event = await mirror.start_web_mirror("!room", [prompt], "conv")
+    task = asyncio.create_task(manager.reply("!room", root, "Go", ROBIN))
+    async with asyncio.timeout(WAIT_SECONDS):
+        await llama.tool_started.wait()
+
+    await mirror.finish_web_mirror(
+        "!room", root, event, [prompt], {"role": "assistant", "content": "a"}
+    )
+    gate.set()
+    await finish(task)
+
+    assert store.load("!room", root).messages == [prompt, {"role": "assistant", "content": "a"}]

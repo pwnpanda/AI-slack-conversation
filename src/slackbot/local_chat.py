@@ -54,7 +54,7 @@ class LocalChatManager:
         self._matrix = matrix
         self._tools = ToolLoop(client, store, matrix, policy, approver, edit_interval_seconds)
         self._response_tasks: set[asyncio.Task[None]] = set()
-        self.web_mirror = WebMirror(store, matrix, self.cancel_activity)
+        self.web_mirror = WebMirror(store, matrix, self.browser_takeover)
 
     def is_conversation(self, room_id: str, thread_root: str) -> bool:
         return self._store.exists(room_id, thread_root)
@@ -73,9 +73,14 @@ class LocalChatManager:
     def reply_background(self, room_id: str, thread_root: str, text: str, sender: str) -> None:
         self._spawn_response(self.reply(room_id, thread_root, text, sender))
 
-    def cancel_activity(self, room_id: str, thread_root: str, reason: str) -> None:
-        """Cancel a pending approval and stop a running loop after the call in flight."""
-        if self._tools.cancel(room_id, thread_root, reason):
+    def browser_takeover(self, room_id: str, thread_root: str, reason: str) -> None:
+        """Cancel Matrix-side activity whose history the browser's copy replaces.
+
+        A pending approval is cancelled; a running loop stops its model stream at once,
+        lets the tool in flight finish and stores nothing more, because the browser's
+        history is authoritative.
+        """
+        if self._tools.cancel(room_id, thread_root, reason, detach=True):
             self._spawn_response(self._tools.announce_cancelled(room_id, thread_root, reason))
 
     async def cancel_stale_approvals(self) -> None:

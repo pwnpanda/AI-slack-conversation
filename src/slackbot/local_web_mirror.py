@@ -64,11 +64,20 @@ class WebMirror:
         self,
         store: LocalChatStore,
         matrix: _MatrixProto,
-        cancel_activity: Callable[[str, str, str], None],
+        take_over: Callable[[str, str, str], None],
     ) -> None:
+        """Create the mirror.
+
+        Args:
+            store: Conversation store shared with the Matrix-side loop.
+            matrix: Matrix poster.
+            take_over: Called with room, thread root and reason before the browser's
+                history replaces the stored one; it must stop Matrix-side activity from
+                writing to that history.
+        """
         self._store = store
         self._matrix = matrix
-        self._cancel_activity = cancel_activity
+        self._take_over = take_over
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def start_web_mirror(
@@ -154,6 +163,8 @@ class WebMirror:
         A reply with only tool calls turns the placeholder into the first tool line.
         """
         if self._store.exists(room_id, thread_root):
+            # A Matrix turn started during the browser's stream writes to the old history.
+            self._take_over(room_id, thread_root, _BROWSER_REASON)
             snapshot = [*messages, reply]
             self._store.replace_messages(room_id, thread_root, snapshot)
             self._store.save_browser_snapshot(room_id, thread_root, snapshot)
@@ -172,7 +183,7 @@ class WebMirror:
     async def _web_thread(self, room_id: str, conversation_id: str | None) -> str:
         target = self._store.web_thread(conversation_id) if conversation_id else None
         if target is not None and target[0] == room_id:
-            self._cancel_activity(room_id, target[1], _BROWSER_REASON)
+            self._take_over(room_id, target[1], _BROWSER_REASON)
             return target[1]
         thread_root = await self._matrix.post_top_level(
             top_level_text(_WEB_PLACEHOLDER_NAME, _WEB_SOURCE, "active", "local"),

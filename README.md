@@ -193,6 +193,10 @@ Replies from any other account are ignored. A pending approval is cancelled when
 when the browser sends a request for the same conversation, when a new turn starts in the thread,
 or when the thread is deleted. A turn stops after 40 tool rounds.
 
+When the browser continues a conversation that has a Matrix-side turn running, the browser's
+history wins: the Matrix turn stops its model stream at once, lets a tool already running finish
+(its output is still shown in the thread) and stores nothing more in the thread's history.
+
 Permission file (`LOCAL_LLM_TOOL_POLICY`, default `~/.config/claude-slack-bot/local-llm-tools.json`):
 
 ```json

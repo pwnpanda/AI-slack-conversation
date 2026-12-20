@@ -76,9 +76,14 @@ class _Decision:
 
 @dataclass
 class _Run:
-    """A tool loop in progress for one conversation."""
+    """A tool loop in progress for one conversation.
+
+    A detached run lost its history to the browser: it stores nothing more.
+    """
 
     cancel_reason: str | None = None
+    detached: bool = False
+    stream_task: asyncio.Task[StreamAccumulator] | None = None
 
 
 @dataclass
@@ -175,8 +180,16 @@ class ToolLoop:
             finally:
                 self._runs.pop(key, None)
 
-    def cancel(self, room_id: str, thread_root: str, reason: str) -> bool:
+    def cancel(self, room_id: str, thread_root: str, reason: str, detach: bool = False) -> bool:
         """Stop the loop after the call in flight and cancel any approval.
+
+        Args:
+            room_id: Room of the conversation.
+            thread_root: Thread root of the conversation.
+            reason: Why, shown in the thread and stored with cancelled calls.
+            detach: The stored history was (or is about to be) replaced, e.g. by the
+                browser's: the running loop stops its model stream at once and writes
+                nothing more to the history.
 
         Returns:
             True when only a persisted approval with no live loop was cleared; the caller
@@ -184,8 +197,13 @@ class ToolLoop:
         """
         key = (room_id, thread_root)
         run = self._runs.get(key)
-        if run is not None and run.cancel_reason is None:
-            run.cancel_reason = reason
+        if run is not None:
+            if run.cancel_reason is None:
+                run.cancel_reason = reason
+            if detach:
+                run.detached = True
+                if run.stream_task is not None:
+                    run.stream_task.cancel()
         if key in self._waiters:
             self._resolve(key, _Decision("cancel", reason))
             return False
@@ -210,7 +228,7 @@ class ToolLoop:
     def forget(self, room_id: str, thread_root: str) -> None:
         """Cancel everything for a deleted thread and drop its in-memory state."""
         key = (room_id, thread_root)
-        self.cancel(room_id, thread_root, "thread deleted")
+        self.cancel(room_id, thread_root, "thread deleted", detach=True)
         # A turn still holding the old lock re-checks that the thread exists and stops.
         self._locks.pop(key, None)
 
@@ -289,17 +307,39 @@ class ToolLoop:
         for _ in range(MAX_TOOL_ROUNDS):
             if run.cancel_reason is not None:
                 return
-            calls = await self._model_turn(key, tools)
+            calls = await self._model_turn(key, run, tools)
             if not calls:
                 return
             if not await self._tool_round(key, run, calls):
                 return
         await self._show(key, round_limit(MAX_TOOL_ROUNDS))
 
-    async def _model_turn(self, key: _Key, tools: list[dict[str, Any]]) -> list[ToolCall]:
+    async def _model_turn(
+        self, key: _Key, run: _Run, tools: list[dict[str, Any]]
+    ) -> list[ToolCall]:
         """Stream one model answer into a new message; return the tool calls it made."""
         room_id, thread_root = key
         event_id = await self._matrix.post_in_thread(thread_root, "…", room_id=room_id)
+        try:
+            messages = self._store.recent_messages(*key)
+            turn = await self._stream(run, messages, tools, self._live_edits(event_id, room_id))
+        except Exception as exc:
+            log.exception("local model response failed")
+            text = f"❌ Local model request failed: {exc}"
+            await self._matrix.edit_top_level(event_id, text, room_id=room_id)
+            return []
+        if turn is None:
+            await self._edit_answer(event_id, room_id, f"⏹ stopped ({run.cancel_reason})")
+            return []
+        await self._edit_answer(event_id, room_id, _shown_answer(turn))
+        if run.detached or not self._store.exists(*key):
+            return []
+        # No await between storing the calls and answering them in _tool_round.
+        self._store.append_message(*key, turn.assistant_message())
+        return turn.tool_calls
+
+    def _live_edits(self, event_id: str, room_id: str) -> Callable[[str], Awaitable[None]]:
+        """Return an ``on_text`` callback that edits the answer message as text arrives."""
         answer = ""
         last_edit = asyncio.get_running_loop().time()
 
@@ -311,20 +351,28 @@ class ToolLoop:
                 await self._matrix.edit_top_level(event_id, answer, room_id=room_id)
                 last_edit = now
 
+        return on_text
+
+    async def _stream(
+        self,
+        run: _Run,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_text: Callable[[str], Awaitable[None]],
+    ) -> StreamAccumulator | None:
+        """Stream one model turn as a task a detaching cancel can stop; None when stopped."""
+        if run.detached:
+            return None
+        task = asyncio.create_task(self._client.stream_turn(messages, tools, on_text))
+        run.stream_task = task
         try:
-            messages = self._store.recent_messages(*key)
-            turn = await self._client.stream_turn(messages, tools, on_text)
-        except Exception as exc:
-            log.exception("local model response failed")
-            text = f"❌ Local model request failed: {exc}"
-            await self._matrix.edit_top_level(event_id, text, room_id=room_id)
-            return []
-        await self._edit_answer(event_id, room_id, _shown_answer(turn))
-        if not self._store.exists(*key):
-            return []
-        # No await between storing the calls and answering them in _tool_round.
-        self._store.append_message(*key, turn.assistant_message())
-        return turn.tool_calls
+            await asyncio.wait([task])
+        finally:
+            run.stream_task = None
+            task.cancel()
+        if task.cancelled():
+            return None
+        return task.result()
 
     async def _edit_answer(self, event_id: str, room_id: str, text: str) -> None:
         try:
@@ -354,18 +402,18 @@ class ToolLoop:
                     outcome = await self._handle_call(key, run, call, record)
                     result, stop = outcome.result, outcome.stop
                     end_loop = end_loop or outcome.end_loop
-                self._store_result(key, call, result)
+                self._store_result(key, run, call, result)
                 answered += 1
         except BaseException as exc:
             for call in calls[answered : answered + 1]:
-                self._store_result(key, call, record.interrupted(exc))
+                self._store_result(key, run, call, record.interrupted(exc))
             for call in calls[answered + 1 :]:
-                self._store_result(key, call, _ToolRecord().interrupted(exc))
+                self._store_result(key, run, call, _ToolRecord().interrupted(exc))
             raise
         return self._store.exists(*key) and not end_loop and run.cancel_reason is None
 
-    def _store_result(self, key: _Key, call: ToolCall, result: str) -> None:
-        if not self._store.exists(*key):
+    def _store_result(self, key: _Key, run: _Run, call: ToolCall, result: str) -> None:
+        if run.detached or not self._store.exists(*key):
             return
         message = {"role": "tool", "tool_call_id": call.id, "content": store_tool_result(result)}
         self._store.append_message(*key, message)

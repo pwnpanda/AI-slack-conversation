@@ -367,20 +367,20 @@ async def test_browser_request_cancels_matrix_activity(aiohttp_server, tmp_path)
         posts_before = len(matrix.posts)
         cancelled_at: list[int] = []
         mirror = manager.web_mirror
-        real_cancel = mirror._cancel_activity
+        real_cancel = mirror._take_over
 
         def spy(room_id: str, thread_root: str, reason: str) -> None:
             cancelled_at.append(len(matrix.posts))
             real_cancel(room_id, thread_root, reason)
 
-        mirror._cancel_activity = spy
+        mirror._take_over = spy
         await _browser_post(client, [PROMPT, {"role": "assistant", "content": "first"}, PROMPT])
         await finish(pending)
         await manager.reply("!room", root, "y", ROBIN)
     finally:
         await client.close()
 
-    assert cancelled_at == [posts_before]
+    assert cancelled_at[0] == posts_before
     assert llama.ran == []
     assert any("cancelled (continued in the browser)" in text for text in matrix.texts(root))
 

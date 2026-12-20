@@ -53,6 +53,9 @@ class FakeLlama:
     tool_error: Exception | None = None
     tool_gate: asyncio.Event | None = None
     tool_started: asyncio.Event = field(default_factory=asyncio.Event)
+    stream_gate: asyncio.Event | None = None
+    stream_started: asyncio.Event = field(default_factory=asyncio.Event)
+    stream_cancelled: bool = False
 
     async def list_tools(self) -> list[dict[str, Any]]:
         return [{"type": "function", "function": {"name": "read_file"}}]
@@ -66,6 +69,13 @@ class FakeLlama:
         assert tools
         self.requests.append(json.loads(json.dumps(messages)))
         turn = self.turns.pop(0) if self.turns else self.default_turn
+        self.stream_started.set()
+        if self.stream_gate is not None:
+            try:
+                await self.stream_gate.wait()
+            except asyncio.CancelledError:
+                self.stream_cancelled = True
+                raise
         if turn.content:
             await on_text(turn.content)
         return _accumulator(turn)
