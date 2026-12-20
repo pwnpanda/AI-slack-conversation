@@ -257,6 +257,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Name reclaim: new session adopting an existing name reuses the same thread
 - Reply routing: thread reply → `zellij action write-chars` into the originating pane
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
+- Claude's AskUserQuestion forms are posted to the thread by a `PreToolUse` hook (`hooks/question.sh`); a reply with one answer per line (option number, `1,3` for pick-any, or free text), all numbers on one line, or `cancel` is turned into the form's key presses. A reply that doesn't fit the form gets a hint and is not typed
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
@@ -347,7 +348,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
-| `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder. | 2026-12-20 |
+| `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder; replaced the dead notification-based AskUserQuestion mirroring with `PreToolUse`/`PostToolUse` hooks so multi-question forms can be answered from Matrix. | 2026-12-20 |
 | `local-llm-response-debug` | Traced the unanswered 09:32 Matrix reply in the `local-llm` Claude thread to a stale Zellij pane and PID; the bot acknowledged delivery without a transcript prompt. | 2026-12-20 |
 | `heatpump-ha-codex` | Installed and debugged SmartIR for the Toshiba heat pump, normalized the learned BroadLink commands, and added paired 24/26 °C normal and High Power scripts and dashboard buttons. | 2026-12-17 |
 | `ConvoAnalysis` (pane 21) | A reused Zellij pane id rebound a `/new heatpump-HA` spawn to the 3-month-old ConvoAnalysis thread; limited pane-based auto-recovery to predecessors active in the last 6 h, kept this debugging session on ConvoAnalysis, renamed the Codex pane to `heatpump-HA-codex`, and spawned a fresh `heatpump-HA` Claude pane; fixed `/newCodex` (absolute `SLACKBOT_NEW_CODEX_PANE_COMMAND`) and Matrix replies never submitting in Codex (pause before Enter to clear its 120 ms paste window), made a failed pane spawn reply ❌ instead of ✅, and started new panes in the home folder. | 2026-12-16 |

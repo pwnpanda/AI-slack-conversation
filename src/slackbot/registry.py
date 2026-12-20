@@ -356,24 +356,21 @@ class Registry:
         except (ValueError, TypeError):
             return None
 
-    def set_pending_question(self, cc_session_id: str, options: list[dict]) -> None:
-        """Persist that CC is mid-AskUserQuestion. Reply routing reads this
-        so a numeric reply maps to the matching option (via arrow-key
-        navigation in the actuator) rather than typed verbatim into the
-        UI's "Other" text field."""
+    def set_pending_question(self, cc_session_id: str, questions: list[dict]) -> None:
+        """Persist the AskUserQuestion form CC is showing (its `questions`
+        input). Reply routing reads this so a reply drives the form's TUI
+        instead of being typed into it."""
         import json as _json
 
-        payload = _json.dumps({"options": options})
+        payload = _json.dumps(questions)
         self._c().execute(
             "UPDATE sessions SET pending_question = ? WHERE cc_session_id = ?",
             (payload, cc_session_id),
         )
 
-    def get_pending_question(self, cc_session_id: str) -> dict | None:
-        """Read pending_question WITHOUT clearing. Routing uses this so the
-        state survives across multiple reply attempts; explicit
-        clear_pending_question() fires after a successful delivery or when
-        CC's next response shows the question has advanced."""
+    def get_pending_question(self, cc_session_id: str) -> list | None:
+        """Read pending_question WITHOUT clearing, so a reply that doesn't fit
+        the form leaves it open for the next attempt."""
         import json as _json
 
         row = (

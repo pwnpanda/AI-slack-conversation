@@ -11,4 +11,6 @@ python3 "${SOURCE_DIR}/install_agent_hooks.py" \
   UserPromptSubmit:prompt.sh \
   Stop:stop.sh \
   Notification:notify.sh \
+  PreToolUse@AskUserQuestion:question.sh \
+  PostToolUse@AskUserQuestion:question.sh \
   SessionEnd:session_end.sh

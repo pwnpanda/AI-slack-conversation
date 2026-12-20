@@ -208,6 +208,20 @@ class EventHandlers:
             }
         )
 
+    async def _on_question(self, ev: dict[str, Any]) -> None:
+        """Claude opened an AskUserQuestion form (PreToolUse hook)."""
+        sid = ev["session_id"]
+        self._refresh_runtime(sid, ev)
+        worker = await self._sup.get_or_create(sid)
+        await worker.enqueue({"kind": "question", "questions": ev.get("questions")})
+
+    async def _on_question_done(self, ev: dict[str, Any]) -> None:
+        """The AskUserQuestion form was answered (PostToolUse hook)."""
+        sid = ev["session_id"]
+        self._refresh_runtime(sid, ev)
+        worker = await self._sup.get_or_create(sid)
+        await worker.enqueue({"kind": "question_done"})
+
     async def _on_prompt(self, ev: dict[str, Any]) -> None:
         await self._mirror_hook_text(ev, "prompt")
 
@@ -225,6 +239,10 @@ class EventHandlers:
         """
         sid = ev["session_id"]
         self._refresh_runtime(sid, ev)
+        # A submitted prompt or a finished turn means no question form is open
+        # any more, e.g. it was dismissed in the pane without PostToolUse firing.
+        # A stale form would make later replies drive keys instead of typing.
+        self._reg.clear_pending_question(sid)
         sess = self._reg.get_session(sid)
         text = str(ev.get("text", ""))
         if sess is None or not text:

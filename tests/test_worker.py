@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from slackbot.question_form import parse_questions
 from slackbot.worker import Worker
 
 
@@ -325,65 +326,6 @@ async def test_no_pending_notification_is_a_noop(tmp_db_path: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_numeric_reply_during_ask_user_question_uses_arrow_keys(
-    tmp_db_path: str,
-) -> None:
-    """When a question is pending, replying '2' navigates the TUI with
-    Down+Enter rather than typing the digit (which would land in 'Other')."""
-    from slackbot.registry import Registry
-
-    reg = Registry(tmp_db_path)
-    reg.open()
-    _bound_session(reg, "s1")
-    reg.set_pending_question(
-        "s1",
-        [
-            {"label": "Per-key RGB", "description": ""},
-            {"label": "Underglow", "description": ""},
-            {"label": "None", "description": ""},
-        ],
-    )
-    matrix = FakeMatrixIO()
-    actuator = FakeActuator()
-    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=actuator)
-    await worker.start()
-    await worker.enqueue({"kind": "matrix_reply", "text": "2", "msg_ts": "$M1"})
-    await worker.stop()
-
-    assert actuator.deliveries == []
-    assert actuator.key_deliveries == [("main", "13", ["Down", "Enter"])]
-    assert reg.get_pending_question("s1") is None  # consumed on success
-    reg.close()
-
-
-@pytest.mark.asyncio
-async def test_freeform_reply_during_ask_user_question_types_text_and_clears(
-    tmp_db_path: str,
-) -> None:
-    """A non-numeric reply during a pending question goes verbatim into
-    CC's 'Other' field, then clears the pending state."""
-    from slackbot.registry import Registry
-
-    reg = Registry(tmp_db_path)
-    reg.open()
-    _bound_session(reg, "s1")
-    reg.set_pending_question("s1", [{"label": "A"}, {"label": "B"}])
-    matrix = FakeMatrixIO()
-    actuator = FakeActuator()
-    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=actuator)
-    await worker.start()
-    await worker.enqueue(
-        {"kind": "matrix_reply", "text": "I want a fourth option", "msg_ts": "$M2"}
-    )
-    await worker.stop()
-
-    assert actuator.key_deliveries == []
-    assert actuator.deliveries == [("main", "13", "I want a fourth option")]
-    assert reg.get_pending_question("s1") is None
-    reg.close()
-
-
-@pytest.mark.asyncio
 async def test_numeric_reply_without_pending_question_types_normally(
     tmp_db_path: str,
 ) -> None:
@@ -403,94 +345,6 @@ async def test_numeric_reply_without_pending_question_types_normally(
 
     assert actuator.key_deliveries == []
     assert actuator.deliveries == [("main", "13", "1")]
-    reg.close()
-
-
-@pytest.mark.asyncio
-async def test_ask_user_question_notification_stores_pending_question(
-    tmp_db_path: str,
-) -> None:
-    from slackbot.registry import Registry
-
-    reg = Registry(tmp_db_path)
-    reg.open()
-    _bound_session(reg, "s1")
-    matrix = FakeMatrixIO()
-    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
-    await worker.start()
-    await worker.enqueue(
-        {
-            "kind": "notification",
-            "message": "Claude needs your permission",
-            "tool_request": (
-                'AskUserQuestion({"questions":[{"question":"Pick","options":'
-                '[{"label":"A"},{"label":"B"}]}]})'
-            ),
-        }
-    )
-    await worker.stop()
-
-    pending = reg.get_pending_question("s1")
-    assert pending is not None
-    assert [o["label"] for o in pending["options"]] == ["A", "B"]
-    reg.close()
-
-
-@pytest.mark.asyncio
-async def test_response_event_clears_pending_question(tmp_db_path: str) -> None:
-    """A new assistant response means CC moved past the question; stale
-    pending_question state should be wiped so a later numeric reply isn't
-    misinterpreted."""
-    from slackbot.registry import Registry
-
-    reg = Registry(tmp_db_path)
-    reg.open()
-    _bound_session(reg, "s1")
-    reg.set_pending_question("s1", [{"label": "A"}, {"label": "B"}])
-    matrix = FakeMatrixIO()
-    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
-    await worker.start()
-    await worker.enqueue(
-        {"kind": "response", "uuid": "u1", "parentUuid": None, "text": "answer recorded"}
-    )
-    await worker.stop()
-    assert reg.get_pending_question("s1") is None
-    reg.close()
-
-
-@pytest.mark.asyncio
-async def test_option_reply_suppresses_label_echo_in_subsequent_prompt(
-    tmp_db_path: str,
-) -> None:
-    """Replying '2' to AskUserQuestion → CC records the selected option's
-    LABEL as the user prompt. The worker pre-stages that label in the echo
-    set so the prompt event the transcript reader subsequently emits gets
-    suppressed (no duplicate 👤 mirror)."""
-    from slackbot.registry import Registry
-
-    reg = Registry(tmp_db_path)
-    reg.open()
-    _bound_session(reg, "s1")
-    reg.set_pending_question(
-        "s1",
-        [
-            {"label": "Per-key RGB Matrix", "description": ""},
-            {"label": "Underglow only", "description": ""},
-        ],
-    )
-    matrix = FakeMatrixIO()
-    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
-    await worker.start()
-    # User picks option 2 via Matrix.
-    await worker.enqueue({"kind": "matrix_reply", "text": "2", "msg_ts": "$M1"})
-    # CC's transcript reader subsequently emits a prompt event with the
-    # selected option's label (because that's what CC recorded).
-    await worker.enqueue(
-        {"kind": "prompt", "uuid": "u1", "parentUuid": None, "text": "Underglow only"}
-    )
-    await worker.stop()
-    # The option-label prompt was suppressed — no 👤 mirror back to Matrix.
-    assert matrix.posts == []
     reg.close()
 
 
@@ -657,4 +511,181 @@ async def test_worker_still_buffers_when_session_is_unnamed(tmp_db_path: str) ->
     assert matrix.top_level_posts == []
     assert matrix.posts == []
     assert len(reg.drain_unposted("s1")) == 1
+    reg.close()
+
+
+_FORM = [
+    {
+        "question": "Which color?",
+        "header": "Color",
+        "multiSelect": False,
+        "options": [{"label": "Red"}, {"label": "Green"}],
+    },
+    {
+        "question": "Which pets?",
+        "header": "Pets",
+        "multiSelect": True,
+        "options": [{"label": "Cat"}, {"label": "Dog"}, {"label": "Fish"}],
+    },
+]
+
+
+async def _run_worker(reg, events, actuator=None):
+    matrix = FakeMatrixIO()
+    actuator = actuator or FakeActuator()
+    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=actuator)
+    await worker.start()
+    for event in events:
+        await worker.enqueue(event)
+    await worker.stop()
+    return matrix, actuator
+
+
+@pytest.mark.asyncio
+async def test_question_event_posts_form_and_remembers_it(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    matrix, _ = await _run_worker(reg, [{"kind": "question", "questions": _FORM}])
+
+    [(_, text)] = matrix.posts
+    assert text.startswith("[Claude] ❓ ")
+    assert "Which color?" in text and "3. Fish" in text
+    assert parse_questions(reg.get_pending_question("s1")) == parse_questions(_FORM)
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_question_event_without_questions_is_ignored(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    matrix, _ = await _run_worker(reg, [{"kind": "question", "questions": []}])
+
+    assert matrix.posts == []
+    assert reg.get_pending_question("s1") is None
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_answers_open_form_with_keys(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    reg.set_pending_question("s1", _FORM)
+    matrix, actuator = await _run_worker(
+        reg, [{"kind": "matrix_reply", "text": "2 1,3", "msg_ts": "$M1"}]
+    )
+
+    assert actuator.deliveries == []
+    assert actuator.key_deliveries == [
+        ("main", "13", ["Down", "Enter"]),
+        ("main", "13", ["Space", "Down", "Down", "Space", "Right"]),
+        ("main", "13", ["Enter"]),
+    ]
+    assert reg.get_pending_question("s1") is None
+    assert ("$M1", "white_check_mark") in matrix.reacts
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_free_text_answer_is_typed_into_the_form(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    reg.set_pending_question("s1", _FORM[:1])
+    _, actuator = await _run_worker(
+        reg, [{"kind": "matrix_reply", "text": "purple please", "msg_ts": "$M1"}]
+    )
+
+    assert actuator.key_deliveries == [("main", "13", ["Down", "Down"])]
+    assert actuator.deliveries == [("main", "13", "purple please")]
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_that_does_not_fit_the_form_gets_a_hint_and_types_nothing(
+    tmp_db_path: str,
+) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    reg.set_pending_question("s1", _FORM)
+    matrix, actuator = await _run_worker(
+        reg, [{"kind": "matrix_reply", "text": "Did you stop?", "msg_ts": "$M1"}]
+    )
+
+    assert actuator.deliveries == []
+    assert actuator.key_deliveries == []
+    assert any("2 questions" in text for _, text in matrix.posts)
+    assert ("$M1", "warning") in matrix.reacts
+    assert reg.get_pending_question("s1") == _FORM
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_reply_dismisses_the_form(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    reg.set_pending_question("s1", _FORM)
+    _, actuator = await _run_worker(
+        reg, [{"kind": "matrix_reply", "text": " Cancel ", "msg_ts": "$M1"}]
+    )
+
+    assert actuator.key_deliveries == [("main", "13", ["Esc"])]
+    assert reg.get_pending_question("s1") is None
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_question_done_clears_form_and_marks_post_resolved(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    matrix, _ = await _run_worker(
+        reg,
+        [{"kind": "question", "questions": _FORM}, {"kind": "question_done"}],
+    )
+
+    assert reg.get_pending_question("s1") is None
+    assert any("resolved" in text for _, text in matrix.edits)
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_permission_notice_for_question_form_is_not_posted(tmp_db_path: str) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bound_session(reg, "s1")
+    matrix, _ = await _run_worker(
+        reg,
+        [
+            {"kind": "question", "questions": _FORM},
+            {
+                "kind": "notification",
+                "message": "Claude needs your permission",
+                "tool_request": 'AskUserQuestion({"questions":[]})',
+            },
+        ],
+    )
+
+    assert len(matrix.posts) == 1
+    assert parse_questions(reg.get_pending_question("s1")) == parse_questions(_FORM)
     reg.close()

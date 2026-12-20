@@ -144,3 +144,36 @@ def test_notify_hook_forwards_transcript_path(tmp_path: Path) -> None:
     assert len(posted) == 1
     assert posted[0]["kind"] == "notification"
     assert posted[0]["transcript_path"] == str(transcript)
+
+
+_QUESTIONS = [{"question": "Pick?", "options": [{"label": "A"}]}]
+_ASK = {
+    "session_id": "s1",
+    "tool_name": "AskUserQuestion",
+    "tool_input": {"questions": _QUESTIONS},
+    "transcript_path": "/p/t.jsonl",
+}
+
+
+def test_question_hook_posts_form_before_the_tool_runs(tmp_path: Path) -> None:
+    result, posted = _run_hook("question.sh", {**_ASK, "hook_event_name": "PreToolUse"}, tmp_path)
+
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {}
+    assert len(posted) == 1
+    assert posted[0]["kind"] == "question"
+    assert posted[0]["questions"] == _QUESTIONS
+
+
+def test_question_hook_reports_answered_form_after_the_tool(tmp_path: Path) -> None:
+    _, posted = _run_hook("question.sh", {**_ASK, "hook_event_name": "PostToolUse"}, tmp_path)
+
+    assert [p["kind"] for p in posted] == ["question_done"]
+
+
+def test_question_hook_ignores_other_tools(tmp_path: Path) -> None:
+    payload = {**_ASK, "tool_name": "Bash", "hook_event_name": "PreToolUse"}
+    result, posted = _run_hook("question.sh", payload, tmp_path)
+
+    assert result.returncode == 0
+    assert posted == []

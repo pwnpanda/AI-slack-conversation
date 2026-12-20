@@ -401,3 +401,36 @@ async def test_prompt_hook_backfills_transcript_path_and_attaches_reader(
     assert sup.has_reader("s1")
     assert shared_matrix.thread_posts == []
     await sup.shutdown()
+
+
+_QUESTIONS = [{"question": "Pick?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]
+
+
+@pytest.mark.asyncio
+async def test_question_hook_posts_form_in_thread(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO
+) -> None:
+    h = EventHandlers(reg, sup, shared_matrix)
+    await h.handle(_start())
+    reg.set_name("s1", "proj")
+    reg.set_matrix_thread_root("s1", "$TOP:server")
+    await h.handle({"kind": "question", "session_id": "s1", "questions": _QUESTIONS})
+    await asyncio.sleep(0.05)
+
+    assert any("❓" in text and "1. A" in text for _, text in shared_matrix.thread_posts)
+    assert reg.get_pending_question("s1") is not None
+    await h.handle({"kind": "question_done", "session_id": "s1"})
+    await asyncio.sleep(0.05)
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_finished_turn_clears_a_stale_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({"kind": "response", "session_id": "s1", "text": "done"})
+
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
