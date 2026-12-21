@@ -299,9 +299,13 @@ async def _copy_response(
             headers=_response_headers(backend.headers),
         )
         await response.prepare(request)
-        async for chunk in backend.content.iter_any():
-            await response.write(chunk)
-        await response.write_eof()
+        try:
+            async for chunk in backend.content.iter_any():
+                await response.write(chunk)
+            await response.write_eof()
+        except ConnectionResetError:
+            # The web UI drops its long-lived /v1/stream connections; that is not an error.
+            log.debug("client closed the stream for %s", request.path)
         return response
     return web.Response(
         body=await backend.read(),
