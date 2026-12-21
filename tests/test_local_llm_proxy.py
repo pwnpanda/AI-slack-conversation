@@ -210,6 +210,39 @@ async def test_web_ui_assets_are_proxied(aiohttp_server) -> None:
 
 
 @pytest.mark.asyncio
+async def test_long_lived_event_stream_outlasts_aiohttp_default_timeout(
+    aiohttp_server, monkeypatch
+) -> None:
+    # The web UI holds /tools/tasks/events open indefinitely, and generations or tool calls can
+    # run for many minutes. aiohttp's default 300 s total timeout would cut them; shrink that
+    # default so the proxy has to opt out of it explicitly.
+    monkeypatch.setattr(aiohttp.client, "DEFAULT_TIMEOUT", aiohttp.ClientTimeout(total=0.2))
+
+    async def events(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b"data: first\n\n")
+        await asyncio.sleep(0.5)
+        await response.write(b"data: second\n\n")
+        return response
+
+    backend = web.Application()
+    backend.router.add_get("/tools/tasks/events", events)
+    backend_server = await aiohttp_server(backend)
+    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), FakeMirror(), "!room")
+    client = TestClient(TestServer(proxy.make_app()), timeout=aiohttp.ClientTimeout(total=None))
+    await client.start_server()
+    try:
+        response = await client.get("/tools/tasks/events?conv_ids=abc")
+        body = await response.text()
+    finally:
+        await client.close()
+
+    assert response.status == 200
+    assert body == "data: first\n\ndata: second\n\n"
+
+
+@pytest.mark.asyncio
 async def test_multibyte_character_split_across_chunks_arrives_intact(aiohttp_server) -> None:
     line = 'data: {"choices": [{"delta": {"content": "caf\u00e9 \U0001f600"}}]}\n\n'.encode()
     cut = line.index("\u00e9".encode()) + 1

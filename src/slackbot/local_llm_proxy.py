@@ -127,7 +127,12 @@ class LocalLlmProxy:
         return app
 
     async def _client_session(self, _app: web.Application) -> AsyncIterator[None]:
-        self._session = aiohttp.ClientSession(auto_decompress=False)
+        # No total limit: the web UI keeps event streams open indefinitely, and generations or
+        # tool calls can take many minutes. aiohttp's default (300 s total) cut those off. The
+        # browser ends a request by disconnecting, which cancels the upstream request too.
+        self._session = aiohttp.ClientSession(
+            auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None, sock_connect=30)
+        )
         yield
         await self._session.close()
         self._session = None
