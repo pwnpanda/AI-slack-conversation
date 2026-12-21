@@ -2,15 +2,11 @@
 
 Bridge between Claude Code, Codex, and Gemini CLI sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
 
-> **Primary branch: `ai-zellij-session`.** This is the canonical / main
-> usage branch and the one the daemon runs from on the canonical host. It
-> carries the dedicated-`ai`-zellij-session behaviour (`/new` and `/resume`
-> spawn agent panes into the `ai` session, never the human's `main`) plus
-> the `zellij-ai` systemd bootstrap, on top of everything in `main`
-> (Matrix transport, markdown/table rendering, user-account mirroring,
-> AskUserQuestion handling). It is intentionally **not fast-forwarded into
-> `main`**; treat this branch as the source of truth and check it out
-> directly. `main` is kept as a plain-Matrix baseline.
+> **Branches:** `ai-zellij-session` is where development happens and what the
+> daemon runs from. It carries the dedicated-`ai`-zellij-session behaviour
+> (`/new` and `/resume` spawn agent panes into the `ai` session, never the
+> human's `main`) plus the `zellij-ai` systemd bootstrap. `main` was merged up
+> to it on 2026-12-21 and follows it through pull requests.
 
 > Migrated from Slack to Matrix on the `matrix-port` branch. The repo name (`claude-slack-bot`) and Python package (`slackbot`) are unchanged from the Slack era; the transport underneath them is now Matrix.
 
