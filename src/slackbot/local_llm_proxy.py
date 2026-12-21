@@ -14,6 +14,7 @@ import aiohttp
 from aiohttp import web
 
 from slackbot.local_llm_stream import StreamAccumulator
+from slackbot.local_tool_output import ToolOutputStore, ToolStreamCapper, cap_tool_json
 
 log = logging.getLogger(__name__)
 
@@ -112,11 +113,14 @@ class LocalLlmProxy:
         mirror: _MirrorProto,
         room_id: str,
         mirror_timeout_seconds: float = 5.0,
+        *,
+        tool_outputs: ToolOutputStore,
     ) -> None:
         self._backend_url = backend_url.removesuffix("/v1").rstrip("/")
         self._mirror = mirror
         self._room_id = room_id
         self._mirror_timeout_seconds = mirror_timeout_seconds
+        self._tool_outputs = tool_outputs
         self._session: aiohttp.ClientSession | None = None
 
     def make_app(self) -> web.Application:
@@ -146,6 +150,12 @@ class LocalLlmProxy:
         if request.query_string:
             target = f"{target}?{request.query_string}"
         headers = _forward_headers(request.headers)
+        tool_call = _is_tool_call(request)
+        if tool_call:
+            # The result is rewritten here, so ask for it uncompressed.
+            headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
+            # aiohttp would otherwise add "gzip, deflate" itself.
+            headers["Accept-Encoding"] = "identity"
         async with self._session.request(
             request.method,
             target,
@@ -153,6 +163,8 @@ class LocalLlmProxy:
             data=body,
             allow_redirects=False,
         ) as backend:
+            if tool_call and backend.status // 100 == 2:
+                return await self._tool_response(request, backend)
             messages = _mirror_messages(request, body)
             if backend.status // 100 != 2 or messages is None:
                 return await _copy_response(request, backend)
@@ -162,6 +174,34 @@ class LocalLlmProxy:
             if content_type.startswith("text/event-stream"):
                 return await self._stream_response(request, backend, mirror)
             return await self._buffered_response(request, backend, mirror)
+
+    async def _tool_response(
+        self,
+        request: web.Request,
+        backend: aiohttp.ClientResponse,
+    ) -> web.StreamResponse:
+        """Forward a tool result, split into parts if it is too long for the model."""
+        headers = _response_headers(backend.headers)
+        if not backend.headers.get("Content-Type", "").startswith("text/event-stream"):
+            return web.Response(
+                body=cap_tool_json(self._tool_outputs, await backend.read()),
+                status=backend.status,
+                reason=backend.reason,
+                headers=headers,
+            )
+        response = web.StreamResponse(status=backend.status, reason=backend.reason, headers=headers)
+        await response.prepare(request)
+        capper = ToolStreamCapper(self._tool_outputs)
+        try:
+            async for chunk in backend.content.iter_any():
+                out = capper.feed(chunk)
+                if out:
+                    await response.write(out)
+            await response.write(capper.finish())
+            await response.write_eof()
+        except ConnectionResetError:
+            log.debug("client closed the tool stream for %s", request.path)
+        return response
 
     async def _start_mirror(
         self,
@@ -318,6 +358,10 @@ async def _copy_response(
         reason=backend.reason,
         headers=_response_headers(backend.headers),
     )
+
+
+def _is_tool_call(request: web.Request) -> bool:
+    return request.method == "POST" and request.path.rstrip("/") == "/tools"
 
 
 def _mirror_messages(request: web.Request, body: bytes) -> list[dict[str, Any]] | None:

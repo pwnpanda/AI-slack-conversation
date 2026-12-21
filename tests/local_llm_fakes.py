@@ -9,6 +9,7 @@ from typing import Any
 from slackbot.local_chat import LocalChatManager
 from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_llm_stream import StreamAccumulator, ToolCall
+from slackbot.local_tool_output import ToolOutputStore
 from slackbot.local_tool_policy import DEFAULT_AUTO_ALLOW, ToolPolicy
 
 ROBIN = "@robin:example.org"
@@ -154,6 +155,7 @@ def make_manager(tmp_path, llama=None, approver: str = ROBIN):
         policy=ToolPolicy(frozenset(DEFAULT_AUTO_ALLOW)),
         approver=approver,
         edit_interval_seconds=0,
+        tool_outputs=ToolOutputStore(tmp_path / "tool-output"),
     )
     return manager, llama, matrix, store
 

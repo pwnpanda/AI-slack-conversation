@@ -18,6 +18,7 @@ from slackbot.local_chat import LocalChatManager
 from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_llm_client import LocalLlamaClient
 from slackbot.local_llm_proxy import LocalLlmProxy
+from slackbot.local_tool_output import DEFAULT_HOST_DIR, ToolOutputStore
 from slackbot.local_tool_policy import ToolPolicy
 from slackbot.logging_setup import configure as configure_logging
 from slackbot.matrix_commands import HELP_TEXT, MatrixCommandHandler, is_help_command
@@ -169,6 +170,7 @@ async def amain() -> None:
     )
     local_chat = None
     local_proxy_runner = None
+    tool_outputs = ToolOutputStore(DEFAULT_HOST_DIR)
     if cfg.local_llm.enabled:
         if (
             cfg.local_llm.base_url is None
@@ -186,6 +188,7 @@ async def amain() -> None:
             matrix=matrix_io,
             policy=ToolPolicy.load(Path(cfg.local_llm.tool_policy_path)),
             approver=cfg.matrix_user_user_id,
+            tool_outputs=tool_outputs,
         )
         log.info("local model Matrix chat enabled: %s", cfg.local_llm.base_url)
     actuator = ZellijActuator()
@@ -313,7 +316,12 @@ async def amain() -> None:
     await http_site.start()
     log.info("http event endpoint listening on 127.0.0.1:%d", cfg.port)
     if local_chat is not None and cfg.local_llm.base_url is not None:
-        local_proxy = LocalLlmProxy(cfg.local_llm.base_url, local_chat.web_mirror, default_room)
+        local_proxy = LocalLlmProxy(
+            cfg.local_llm.base_url,
+            local_chat.web_mirror,
+            default_room,
+            tool_outputs=tool_outputs,
+        )
         local_proxy_runner = web.AppRunner(local_proxy.make_app())
         await local_proxy_runner.setup()
         local_proxy_site = web.TCPSite(

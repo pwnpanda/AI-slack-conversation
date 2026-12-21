@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from slackbot.local_chat_store import TOOL_RESULT_LIMIT, LocalChatStore, store_tool_result
+from slackbot.local_chat_store import LocalChatStore
 
 ROOM = "!room:srv"
 THREAD = "$thread"
@@ -105,19 +105,6 @@ def test_pending_approvals_lists_all(tmp_path: Path) -> None:
     found = sorted(store.pending_approvals(), key=lambda item: item[1])
 
     assert found == [(ROOM, "$a", {"n": 1}), (ROOM, "$b", {"n": 2})]
-
-
-def test_store_tool_result_truncates() -> None:
-    text = "a" * 1_000_000
-
-    result = store_tool_result(text)
-
-    assert len(result) <= TOOL_RESULT_LIMIT + 100
-    assert f"… [{1_000_000 - TOOL_RESULT_LIMIT} chars cut]" in result
-
-
-def test_store_tool_result_keeps_short_text() -> None:
-    assert store_tool_result("short") == "short"
 
 
 def test_replace_messages_preserves_snapshot_and_pending(tmp_path: Path) -> None:

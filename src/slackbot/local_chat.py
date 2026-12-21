@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_tool_loop import ToolClient, ToolLoop
+from slackbot.local_tool_output import ToolOutputStore
 from slackbot.local_tool_policy import ToolPolicy
 from slackbot.local_web_mirror import WebMirror
 
@@ -49,11 +50,21 @@ class LocalChatManager:
         policy: ToolPolicy,
         approver: str,
         edit_interval_seconds: float = 0.75,
+        *,
+        tool_outputs: ToolOutputStore,
     ) -> None:
         self._store = store
         self._matrix = matrix
         self._approver = approver
-        self._tools = ToolLoop(client, store, matrix, policy, approver, edit_interval_seconds)
+        self._tools = ToolLoop(
+            client,
+            store,
+            matrix,
+            policy,
+            approver,
+            edit_interval_seconds,
+            tool_outputs=tool_outputs,
+        )
         self._response_tasks: set[asyncio.Task[None]] = set()
         self.web_mirror = WebMirror(store, matrix, self.browser_takeover)
 

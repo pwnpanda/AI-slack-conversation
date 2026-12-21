@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -10,7 +11,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from slackbot.local_llm_proxy import LocalLlmProxy
+from slackbot.local_tool_output import ToolOutputStore
 from tests.local_llm_fakes import ROBIN, Turn, ask_call, finish, make_manager
+
+# Results in these tests are short, so nothing is ever saved; a write here would fail loudly.
+UNUSED_OUTPUTS = ToolOutputStore(Path("/nonexistent/tool-output"))
 
 
 @dataclass
@@ -79,6 +84,7 @@ async def _proxy_client(
         mirror,
         "!room",
         mirror_timeout_seconds=mirror_timeout_seconds,
+        tool_outputs=UNUSED_OUTPUTS,
     )
     server = TestServer(proxy.make_app())
     client = TestClient(server)
@@ -178,7 +184,9 @@ async def test_browser_host_header_reaches_backend(aiohttp_server) -> None:
     backend = web.Application()
     backend.router.add_post("/tools", tools)
     backend_server = await aiohttp_server(backend)
-    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), FakeMirror(), "!room")
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")), FakeMirror(), "!room", tool_outputs=UNUSED_OUTPUTS
+    )
     client = TestClient(TestServer(proxy.make_app()))
     await client.start_server()
     try:
@@ -229,7 +237,9 @@ async def test_long_lived_event_stream_outlasts_aiohttp_default_timeout(
     backend = web.Application()
     backend.router.add_get("/tools/tasks/events", events)
     backend_server = await aiohttp_server(backend)
-    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), FakeMirror(), "!room")
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")), FakeMirror(), "!room", tool_outputs=UNUSED_OUTPUTS
+    )
     client = TestClient(TestServer(proxy.make_app()), timeout=aiohttp.ClientTimeout(total=None))
     await client.start_server()
     try:
@@ -260,7 +270,9 @@ async def test_multibyte_character_split_across_chunks_arrives_intact(aiohttp_se
     backend.router.add_post("/v1/chat/completions", completion)
     backend_server = await aiohttp_server(backend)
     mirror = FakeMirror()
-    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), mirror, "!room")
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")), mirror, "!room", tool_outputs=UNUSED_OUTPUTS
+    )
     client = TestClient(TestServer(proxy.make_app()))
     await client.start_server()
     try:
@@ -332,7 +344,12 @@ async def _manager_proxy(aiohttp_server, tmp_path, backend: ScriptedBackend):
     app = web.Application()
     app.router.add_post("/v1/chat/completions", backend.completion)
     backend_server = await aiohttp_server(app)
-    proxy = LocalLlmProxy(str(backend_server.make_url("/v1")), manager.web_mirror, "!room")
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")),
+        manager.web_mirror,
+        "!room",
+        tool_outputs=UNUSED_OUTPUTS,
+    )
     client = TestClient(TestServer(proxy.make_app()))
     await client.start_server()
     return client, manager, llama, matrix, store
@@ -596,7 +613,11 @@ async def test_stalled_mirror_finish_never_holds_back_a_buffered_answer(aiohttp_
     backend_server = await aiohttp_server(backend)
     mirror = StalledMirror()
     proxy = LocalLlmProxy(
-        str(backend_server.make_url("/v1")), mirror, "!room", mirror_timeout_seconds=1
+        str(backend_server.make_url("/v1")),
+        mirror,
+        "!room",
+        mirror_timeout_seconds=1,
+        tool_outputs=UNUSED_OUTPUTS,
     )
     client = TestClient(TestServer(proxy.make_app()))
     await client.start_server()
@@ -628,3 +649,54 @@ async def test_stream_error_event_is_shown_in_the_thread(aiohttp_server, tmp_pat
     root = _thread_root(store)
     assert matrix.edits[-1][1] == "❌ Local model error: context size exceeded"
     assert store.load("!room", root).messages == [PROMPT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_long_tool_result_reaches_the_browser_split(aiohttp_server, tmp_path, stream) -> None:
+    output = "".join(f"port {n}/tcp open\n" for n in range(2_000))
+    seen: dict[str, str | None] = {}
+
+    async def tools(request: web.Request) -> web.StreamResponse:
+        seen["accept-encoding"] = request.headers.get("Accept-Encoding")
+        if not (await request.json()).get("stream"):
+            return web.json_response({"plain_text_response": output})
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        for start in range(0, len(output), 1_000):
+            chunk = json.dumps({"chunk": output[start : start + 1_000]})
+            await response.write(f"data: {chunk}\n\n".encode())
+        await response.write(b'data: {"done": true}\n\n')
+        return response
+
+    backend = web.Application()
+    backend.router.add_post("/tools", tools)
+    backend_server = await aiohttp_server(backend)
+    outputs = ToolOutputStore(tmp_path)
+    proxy = LocalLlmProxy(
+        str(backend_server.make_url("/v1")), FakeMirror(), "!room", tool_outputs=outputs
+    )
+    client = TestClient(TestServer(proxy.make_app()))
+    await client.start_server()
+    try:
+        response = await client.post(
+            "/tools",
+            json={"tool": "exec_shell_command", "params": {"command": "nmap"}, "stream": stream},
+            headers={"Accept-Encoding": "gzip"},
+        )
+        body = await response.text()
+    finally:
+        await client.close()
+
+    if stream:
+        events = [json.loads(b.removeprefix("data: ")) for b in body.split("\n\n") if b]
+        text = "".join(event.get("chunk", "") for event in events)
+        assert events[-1] == {"done": True}
+    else:
+        text = json.loads(body)["plain_text_response"]
+    assert response.status == 200
+    assert seen["accept-encoding"] == "identity"
+    assert len(text) <= 8_000
+    assert "Output too long" in text
+    (saved,) = list(tmp_path.iterdir())
+    assert "".join(path.read_text() for path in sorted(saved.iterdir())) == output

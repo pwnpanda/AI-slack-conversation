@@ -11,17 +11,6 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-TOOL_RESULT_LIMIT = 20_000
-
-
-def store_tool_result(text: str) -> str:
-    """Keep the head and tail of an oversized tool result, marking the cut."""
-    if len(text) <= TOOL_RESULT_LIMIT:
-        return text
-    half = TOOL_RESULT_LIMIT // 2
-    cut = len(text) - 2 * half
-    return f"{text[:half]}\n… [{cut} chars cut]\n{text[-half:]}"
-
 
 @dataclass
 class LocalConversation:

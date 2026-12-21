@@ -14,7 +14,7 @@ from typing import Any, Literal, Protocol
 
 import aiohttp
 
-from slackbot.local_chat_store import LocalChatStore, store_tool_result
+from slackbot.local_chat_store import LocalChatStore
 from slackbot.local_history_diff import unanswered_tool_calls
 from slackbot.local_llm_stream import StreamAccumulator, ToolCall
 from slackbot.local_tool_messages import (
@@ -26,6 +26,7 @@ from slackbot.local_tool_messages import (
     tool_line,
     tool_result,
 )
+from slackbot.local_tool_output import ToolOutputStore
 from slackbot.local_tool_policy import ToolPolicy
 
 log = logging.getLogger(__name__)
@@ -135,8 +136,11 @@ class ToolLoop:
         policy: ToolPolicy,
         approver: str,
         edit_interval_seconds: float,
+        *,
+        tool_outputs: ToolOutputStore,
     ) -> None:
         self._client = client
+        self._tool_outputs = tool_outputs
         self._store = store
         self._matrix = matrix
         self._policy = policy
@@ -420,7 +424,11 @@ class ToolLoop:
     def _store_result(self, key: _Key, run: _Run, call: ToolCall, result: str) -> None:
         if run.detached or not self._store.exists(*key):
             return
-        message = {"role": "tool", "tool_call_id": call.id, "content": store_tool_result(result)}
+        message = {
+            "role": "tool",
+            "tool_call_id": call.id,
+            "content": self._tool_outputs.cap(result),
+        }
         self._store.append_message(*key, message)
 
     async def _handle_call(

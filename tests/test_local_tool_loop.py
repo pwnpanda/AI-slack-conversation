@@ -3,7 +3,8 @@ import contextlib
 
 import pytest
 
-from slackbot.local_chat_store import LocalChatStore, store_tool_result
+from slackbot.local_chat_store import LocalChatStore
+from slackbot.local_tool_output import PART_CHARS, RESULT_LIMIT
 from tests.local_llm_fakes import (
     ROBIN,
     STOPPED,
@@ -333,7 +334,7 @@ async def test_tool_error_is_shown_and_given_to_model(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_tool_result_truncated_in_matrix_full_in_store(tmp_path) -> None:
+async def test_long_tool_result_is_split_for_the_model(tmp_path) -> None:
     output = "x" * 30_000
     llama = FakeLlama(turns=[Turn("", [auto_call("c1")])], tool_output=output)
     manager, _, matrix, store = make_manager(tmp_path, llama)
@@ -343,7 +344,12 @@ async def test_tool_result_truncated_in_matrix_full_in_store(tmp_path) -> None:
     shown = next(text for text in matrix.texts() if text.startswith("```"))
     assert len(shown) < 3_600
     assert "… [26500 chars cut]" in shown
-    assert tool_messages(store) == {"c1": store_tool_result(output)}
+    stored = tool_messages(store)["c1"]
+    assert len(stored) <= RESULT_LIMIT
+    assert stored.startswith("x" * PART_CHARS)
+    assert "read_file" in stored
+    (saved,) = list((tmp_path / "tool-output").iterdir())
+    assert "".join(path.read_text() for path in sorted(saved.iterdir())) == output
 
 
 def _hold_posts(matrix, prefix: str):
