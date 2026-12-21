@@ -409,6 +409,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `local-llm` | Mirrored every llama.cpp web UI chat (incl. tool calls) into Matrix threads and let Matrix replies continue them with llama-server's tools, gated by a permission file and `y`/`n` approvals from Robin only; removed the 4B/idle-unload setup; port 8080 now goes through the bot proxy (Host header passed through for llama-server's same-origin tool check). | 2026-12-21 |
 | `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder; replaced the dead notification-based AskUserQuestion mirroring with `PreToolUse`/`PostToolUse` hooks so multi-question forms can be answered from Matrix. | 2026-12-20 |
 | `local-llm-response-debug` | Traced the unanswered 09:32 Matrix reply in the `local-llm` Claude thread to a stale Zellij pane and PID; the bot acknowledged delivery without a transcript prompt. | 2026-12-20 |
 | `heatpump-ha-codex` | Installed and debugged SmartIR for the Toshiba heat pump, normalized the learned BroadLink commands, and added paired 24/26 °C normal and High Power scripts and dashboard buttons. | 2026-12-17 |
