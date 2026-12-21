@@ -25,7 +25,7 @@ def main() -> None:
     event_specs = [_parse_event(event) for event in args.events]
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    for _event, script_name in event_specs:
+    for _event, _matcher, script_name in event_specs:
         destination = hooks_dir / script_name
         shutil.copy2(source_dir / script_name, destination)
         destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
@@ -35,7 +35,7 @@ def main() -> None:
     if not isinstance(hooks, dict):
         raise RuntimeError(f"{settings_path} has non-object hooks field")
 
-    for event_name, script_name in event_specs:
+    for event_name, matcher, script_name in event_specs:
         command = f"SLACKBOT_AGENT={args.agent} {hooks_dir / script_name}"
         blocks = hooks.setdefault(event_name, [])
         if not isinstance(blocks, list):
@@ -44,7 +44,10 @@ def main() -> None:
         hooks[event_name] = [
             block for block in blocks if not _block_has_command(block, command, marker)
         ]
-        hooks[event_name].append({"hooks": [{"type": "command", "command": command}]})
+        block: dict[str, Any] = {"hooks": [{"type": "command", "command": command}]}
+        if matcher:
+            block["matcher"] = matcher
+        hooks[event_name].append(block)
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n")
@@ -52,12 +55,14 @@ def main() -> None:
     print(f"Updated {settings_path}")
 
 
-def _parse_event(value: str) -> tuple[str, str]:
+def _parse_event(value: str) -> tuple[str, str, str]:
+    """Split `EVENT[@MATCHER]:script.sh` into (event, matcher, script)."""
     try:
-        event_name, script_name = value.split(":", 1)
+        event_part, script_name = value.split(":", 1)
     except ValueError as exc:
-        raise RuntimeError(f"event spec must be EVENT:script.sh, got {value!r}") from exc
-    return event_name, script_name
+        raise RuntimeError(f"event spec must be EVENT[@MATCHER]:script.sh, got {value!r}") from exc
+    event_name, _, matcher = event_part.partition("@")
+    return event_name, matcher, script_name
 
 
 def _read_json(path: Path) -> dict[str, Any]:

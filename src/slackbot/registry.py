@@ -11,6 +11,12 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+# How long a dead session in the same Zellij pane still counts as "this
+# session's predecessor" for auto-recovery. Long enough to cover a crash or
+# a restart after lunch; short enough that a reused pane id from a later
+# Zellij run is not mistaken for a restart.
+RECOVERY_WINDOW_SECONDS = 6 * 3600
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
   cc_session_id      TEXT PRIMARY KEY,
@@ -43,6 +49,11 @@ CREATE TABLE IF NOT EXISTS event_log (
 
 CREATE INDEX IF NOT EXISTS idx_event_log_unposted
   ON event_log(cc_session_id) WHERE matrix_event_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 """
 
 
@@ -102,6 +113,19 @@ class Registry:
         if "pending_question" not in cols:
             conn.execute("ALTER TABLE sessions ADD COLUMN pending_question TEXT")
 
+    def get_meta(self, key: str) -> str | None:
+        """Return a daemon-level scalar, or None if it was never written."""
+        row = self._c().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Write a daemon-level scalar, overwriting any previous value."""
+        self._c().execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
     def _drop_pre_matrix_schema_if_present(self) -> None:
         """Detect a pre-Matrix schema (Slack columns) and discard the DB.
 
@@ -155,6 +179,15 @@ class Registry:
               cwd = excluded.cwd,
               zellij_session = excluded.zellij_session,
               zellij_pane_id = excluded.zellij_pane_id,
+              -- A thread root only exists in the room it was posted to, so a
+              -- session that changes rooms (e.g. when per-host routing starts)
+              -- must drop it. Keeping it would relate every later message to a
+              -- root the new room has never seen: the events arrive, but no
+              -- client can render a thread whose root is missing.
+              matrix_thread_root = CASE
+                WHEN sessions.matrix_room_id IS NOT excluded.matrix_room_id THEN NULL
+                ELSE sessions.matrix_thread_root
+              END,
               matrix_room_id = excluded.matrix_room_id,
               cc_pid = COALESCE(excluded.cc_pid, sessions.cc_pid),
               transcript_path = COALESCE(excluded.transcript_path, sessions.transcript_path),
@@ -250,6 +283,33 @@ class Registry:
             (thread_root, cc_session_id),
         )
 
+    def clear_thread_binding(self, cc_session_id: str) -> None:
+        """Drop name + thread binding after its thread is deleted, so a later
+        event from a still-live session starts a fresh top-level instead of
+        posting into the now-redacted thread."""
+        self._c().execute(
+            "UPDATE sessions SET name = NULL, matrix_thread_root = NULL WHERE cc_session_id = ?",
+            (cc_session_id,),
+        )
+
+    def repoint_active_sessions(self, room_id: str) -> int:
+        """Move every active session into room_id, returning the number moved.
+
+        Sessions pin the room they were created in, so switching to per-host
+        routing would otherwise strand pre-existing sessions in whichever room
+        they started in. The thread root is dropped along with the room because
+        that event lives in the *old* room — keeping it would thread new
+        messages onto a root the new room has never seen. The name is kept, so
+        each session simply opens a fresh top-level under its own name on its
+        next event. Ended sessions are left alone: their threads are history.
+        """
+        cur = self._c().execute(
+            "UPDATE sessions SET matrix_room_id = ?, matrix_thread_root = NULL "
+            "WHERE status = 'active' AND matrix_room_id != ?",
+            (room_id, room_id),
+        )
+        return cur.rowcount
+
     def set_pending_notification(
         self,
         cc_session_id: str,
@@ -296,24 +356,23 @@ class Registry:
         except (ValueError, TypeError):
             return None
 
-    def set_pending_question(self, cc_session_id: str, options: list[dict]) -> None:
-        """Persist that CC is mid-AskUserQuestion. Reply routing reads this
-        so a numeric reply maps to the matching option (via arrow-key
-        navigation in the actuator) rather than typed verbatim into the
-        UI's "Other" text field."""
+    def set_pending_question(
+        self, cc_session_id: str, questions: list[dict], answered: int = 0
+    ) -> None:
+        """Persist the AskUserQuestion form CC is showing (its `questions`
+        input) and how many of its questions are answered. Reply routing
+        reads this so a reply drives the form's TUI instead of being typed
+        into it."""
         import json as _json
 
-        payload = _json.dumps({"options": options})
+        payload = _json.dumps({"questions": questions, "answered": answered})
         self._c().execute(
             "UPDATE sessions SET pending_question = ? WHERE cc_session_id = ?",
             (payload, cc_session_id),
         )
 
     def get_pending_question(self, cc_session_id: str) -> dict | None:
-        """Read pending_question WITHOUT clearing. Routing uses this so the
-        state survives across multiple reply attempts; explicit
-        clear_pending_question() fires after a successful delivery or when
-        CC's next response shows the question has advanced."""
+        """Read the open form ({"questions", "answered"}) without clearing it."""
         import json as _json
 
         row = (
@@ -358,11 +417,16 @@ class Registry:
         first-named one would silently steal every other restart's
         identity. Pane id is the only field that's truly per-CC.
 
+        Zellij reuses pane ids after a restart, so only a predecessor active
+        within RECOVERY_WINDOW_SECONDS counts; an older one in "the same pane"
+        is a coincidence and would rebind a fresh session to a stale thread.
+
         The caller decides whether the candidate is actually dead via
         session_is_alive.
         """
         if not zellij_pane_id:
             return None
+        cutoff = int(time.time()) - RECOVERY_WINDOW_SECONDS
         row = (
             self._c()
             .execute(
@@ -374,10 +438,11 @@ class Registry:
                   AND zellij_pane_id = ?
                   AND agent = ?
                   AND cc_session_id != ?
+                  AND last_event_at >= ?
                 ORDER BY last_event_at DESC
                 LIMIT 1
                 """,
-                (cwd, zellij_session, zellij_pane_id, agent, exclude_sid),
+                (cwd, zellij_session, zellij_pane_id, agent, exclude_sid, cutoff),
             )
             .fetchone()
         )
@@ -514,6 +579,18 @@ class Registry:
             (offset, cc_session_id),
         )
 
+    def set_transcript_path(self, cc_session_id: str, transcript_path: str) -> None:
+        """Record where this session's transcript lives.
+
+        Only fills a NULL: an established path is the one the reader is
+        already tailing, and overwriting it would silently move the cursor.
+        """
+        self._c().execute(
+            "UPDATE sessions SET transcript_path = ? "
+            "WHERE cc_session_id = ? AND transcript_path IS NULL",
+            (transcript_path, cc_session_id),
+        )
+
     def get_transcript_offset(self, cc_session_id: str) -> int | None:
         row = (
             self._c()
@@ -552,6 +629,14 @@ class Registry:
         self._c().execute(
             f"UPDATE sessions SET {', '.join(sets)} WHERE cc_session_id = ?",
             params,
+        )
+
+    def clear_runtime_route(self, cc_session_id: str) -> None:
+        """Remove a route that cannot be tied to a live terminal process."""
+        self._c().execute(
+            "UPDATE sessions SET zellij_session = NULL, zellij_pane_id = NULL, cc_pid = NULL "
+            "WHERE cc_session_id = ?",
+            (cc_session_id,),
         )
 
 

@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-from slackbot.registry import Registry
+from slackbot.registry import RECOVERY_WINDOW_SECONDS, Registry
 
 
 def test_open_creates_schema(tmp_db_path: str) -> None:
@@ -127,7 +127,9 @@ def test_refresh_liveness_updates_fields_without_status_change(tmp_db_path: str)
     reg.open()
     reg.upsert_session("s1", "/x", "main", "3", cc_pid=100)
     reg.set_status("s1", "ended")
-    assert reg.get_session("s1").status == "ended"
+    session = reg.get_session("s1")
+    assert session is not None
+    assert session.status == "ended"
     reg.refresh_liveness("s1", "main", "5", 200)
     sess = reg.get_session("s1")
     assert sess is not None
@@ -286,4 +288,165 @@ def test_open_drops_pre_matrix_schema(tmp_db_path: str) -> None:
     assert "matrix_room_id" in cols
     assert "matrix_thread_root" in cols
     assert "slack_channel" not in cols
+    reg.close()
+
+
+def test_meta_roundtrip_and_default(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    assert reg.get_meta("matrix_sync_token") is None
+    reg.set_meta("matrix_sync_token", "s_123")
+    assert reg.get_meta("matrix_sync_token") == "s_123"
+    reg.set_meta("matrix_sync_token", "s_456")
+    assert reg.get_meta("matrix_sync_token") == "s_456"
+    reg.close()
+
+
+def test_meta_survives_reopen(tmp_db_path: str) -> None:
+    """The sync cursor is only useful if it outlives the daemon that wrote it."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.set_meta("matrix_sync_token", "s_persisted")
+    reg.close()
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    assert reg.get_meta("matrix_sync_token") == "s_persisted"
+    reg.close()
+
+
+def test_meta_table_added_to_preexisting_db(tmp_db_path: str) -> None:
+    """Existing deployments already have a sessions/event_log DB with no meta
+    table; opening must add it rather than fail."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg._c().execute("DROP TABLE meta")
+    reg.close()
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    assert reg.get_meta("anything") is None
+    reg.set_meta("anything", "ok")
+    assert reg.get_meta("anything") == "ok"
+    reg.close()
+
+
+def test_repoint_active_sessions_moves_and_unbinds(tmp_db_path: str) -> None:
+    """Sessions created before per-host routing must be pulled into the host
+    room, dropping the thread root that only exists in the old room."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("old", "/x", "ai", "1", agent="claude", matrix_room_id="!claude:srv")
+    reg.set_name("old", "ftp")
+    reg.set_matrix_thread_root("old", "$root:srv")
+
+    moved = reg.repoint_active_sessions("!host:srv")
+
+    assert moved == 1
+    sess = reg.get_session("old")
+    assert sess is not None
+    assert sess.matrix_room_id == "!host:srv"
+    assert sess.matrix_thread_root is None
+    assert sess.name == "ftp"  # name survives so the new top-level is recognisable
+    reg.close()
+
+
+def test_repoint_active_sessions_skips_ended_and_already_correct(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("done", "/x", "ai", "1", agent="claude", matrix_room_id="!claude:srv")
+    reg.set_status("done", "ended")
+    reg.upsert_session("here", "/y", "ai", "2", agent="claude", matrix_room_id="!host:srv")
+    reg.set_matrix_thread_root("here", "$keep:srv")
+
+    moved = reg.repoint_active_sessions("!host:srv")
+
+    assert moved == 0
+    ended = reg.get_session("done")
+    assert ended is not None
+    assert ended.matrix_room_id == "!claude:srv"  # history stays where it happened
+    live = reg.get_session("here")
+    assert live is not None
+    assert live.matrix_thread_root == "$keep:srv"  # untouched, no needless re-thread
+    reg.close()
+
+
+def test_upsert_drops_thread_root_when_room_changes(tmp_db_path: str) -> None:
+    """A root only exists in the room it was posted to. Re-registering a
+    session into a different room must drop it, or every later message relates
+    to a root the new room has never seen and no client can render the thread."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("s", "/x", "ai", "1", agent="claude", matrix_room_id="!claude:srv")
+    reg.set_name("s", "ftp")
+    reg.set_matrix_thread_root("s", "$root:srv")
+
+    reg.upsert_session("s", "/x", "ai", "1", agent="claude", matrix_room_id="!host:srv")
+
+    sess = reg.get_session("s")
+    assert sess is not None
+    assert sess.matrix_room_id == "!host:srv"
+    assert sess.matrix_thread_root is None
+    assert sess.name == "ftp"
+    reg.close()
+
+
+def test_upsert_keeps_thread_root_when_room_is_unchanged(tmp_db_path: str) -> None:
+    """The common case: a session re-registers into the same room and must keep
+    its thread, otherwise every restart would fork a new top-level."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("s", "/x", "ai", "1", agent="claude", matrix_room_id="!host:srv")
+    reg.set_matrix_thread_root("s", "$root:srv")
+
+    reg.upsert_session("s", "/x", "ai", "2", agent="claude", matrix_room_id="!host:srv")
+
+    sess = reg.get_session("s")
+    assert sess is not None
+    assert sess.matrix_thread_root == "$root:srv"
+    reg.close()
+
+
+def _named_predecessor(reg: Registry, sid: str, idle_seconds: int) -> None:
+    reg.upsert_session(
+        cc_session_id=sid,
+        cwd="/proj",
+        zellij_session="ai",
+        zellij_pane_id="21",
+        agent="claude",
+    )
+    reg.set_name(sid, f"name-{sid}")
+    reg._c().execute(
+        "UPDATE sessions SET last_event_at = last_event_at - ? WHERE cc_session_id = ?",
+        (idle_seconds, sid),
+    )
+
+
+def _find_in_pane_21(reg: Registry):
+    return reg.find_recoverable_session(
+        zellij_session="ai", zellij_pane_id="21", cwd="/proj", agent="claude", exclude_sid="new"
+    )
+
+
+def test_find_recoverable_session_returns_recent_predecessor_in_same_pane(
+    tmp_db_path: str,
+) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _named_predecessor(reg, "old", idle_seconds=60)
+    found = _find_in_pane_21(reg)
+    assert found is not None
+    assert found.cc_session_id == "old"
+    reg.close()
+
+
+def test_find_recoverable_session_ignores_predecessor_idle_past_window(
+    tmp_db_path: str,
+) -> None:
+    """Zellij reuses pane ids after a restart, so a months-old session in
+    'the same pane' is a coincidence, not a restart of this one."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _named_predecessor(reg, "stale", idle_seconds=RECOVERY_WINDOW_SECONDS + 60)
+    assert _find_in_pane_21(reg) is None
     reg.close()

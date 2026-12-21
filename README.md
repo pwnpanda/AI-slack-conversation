@@ -2,18 +2,13 @@
 
 Bridge between Claude Code, Codex, and Gemini CLI sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
 
-> Migrated from Slack to Matrix on the `matrix-port` branch. The repo name (`claude-slack-bot`) and Python package (`slackbot`) are unchanged from the Slack era; the transport underneath them is now Matrix.
+> **Branches:** `ai-zellij-session` is where development happens and what the
+> daemon runs from. It carries the dedicated-`ai`-zellij-session behaviour
+> (`/new` and `/resume` spawn agent panes into the `ai` session, never the
+> human's `main`) plus the `zellij-ai` systemd bootstrap. `main` was merged up
+> to it on 2026-12-21 and follows it through pull requests.
 
-> **`main` is frozen (2026-09-05). Do not deploy or develop it — use `ai-zellij-session`.**
->
-> `ai-zellij-session` is the living branch and is what runs on every host. `main` is
-> kept only as the plain-Matrix baseline as of `de6ebf1`: it predates the dedicated
-> `ai` zellij session, per-host rooms, thread deletion, and several daemon fixes
-> (duplicate mirrors, sync-history replay, hook `transcript_path`, Codex
-> `response_item` mirroring). General fixes are no longer back-ported here — the
-> back-port cost stopped being worth it for a branch nothing deploys.
->
-> To see what `main` is missing: `git log --oneline main..ai-zellij-session`.
+> Migrated from Slack to Matrix on the `matrix-port` branch. The repo name (`claude-slack-bot`) and Python package (`slackbot`) are unchanged from the Slack era; the transport underneath them is now Matrix.
 
 ## What this does
 
@@ -35,6 +30,8 @@ Registers Claude sessions with `/rn <name>`, and auto-registers Codex/Gemini ses
 - A self-hosted Matrix homeserver (Continuwuity recommended; Synapse works too) reachable from the daemon host
 - A Matrix bot account with an access token
 - Claude Code CLI, Codex CLI, or Gemini CLI
+- Optional local chat: llama.cpp `llama-server` with tools on the Windows host, see `H:\llm\README.md`;
+  requires `MATRIX_USER_USER_ID` (see Usage)
 
 ## Installation / Setup
 
@@ -66,6 +63,8 @@ MATRIX_ROOM_ID_CODEX=!codex:chat.robinlunde.com
 MATRIX_ROOM_ID_GEMINI=!gemini:chat.robinlunde.com
 SLACKBOT_PORT=8787
 LOG_LEVEL=INFO
+# Optional: override the Codex executable resolved inside the `ai` Zellij session.
+# SLACKBOT_NEW_CODEX_PANE_COMMAND=/path/to/codex
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
@@ -115,11 +114,108 @@ Install **Element X** on Android (or iOS). Log in as your human user against `ch
 
 ## Usage
 
+Send `/newCodex my-session` as a top-level Matrix message to open a new Codex pane in the
+dedicated `ai` Zellij session. The bot types `rn my-session` after Codex starts, so the existing
+hook names the conversation without sending the control prompt to the model. Use `/new my-session`
+for Claude, and send `/help` or `/?` to list all commands.
+
 1. Start your agent inside a Zellij pane
 2. Claude: run `/rn my-session`; Codex/Gemini: the thread appears automatically
 3. Codex: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model
 4. Type prompts in the agent; they mirror into the Matrix thread
 5. From Element X (mobile or desktop), reply in the thread — the text is typed into the agent pane (the pane briefly takes focus)
+
+For the local model, send `/local <prompt>` as a top-level message. Continue the conversation by
+replying inside its thread. Responses stream through Matrix edits. History is kept on disk.
+Only the configured human account (`MATRIX_USER_USER_ID`) can start, continue or delete a local
+conversation; `/local`, `/del` and 🗑️ on a local thread from any other account are logged and
+ignored.
+
+### Local chat: setup and topology
+
+Environment variables (in `~/.config/claude-slack-bot/env`):
+
+```bash
+LOCAL_LLM_BASE_URL=http://windows-host:8081/v1
+LLAMA_API_KEY=...
+MATRIX_USER_USER_ID=@robin:chat.robinlunde.com   # required for local chat
+# LOCAL_LLM_TOOL_POLICY=~/.config/claude-slack-bot/local-llm-tools.json
+# LOCAL_LLM_WEB_PROXY_PORT=9321
+```
+
+- `LOCAL_LLM_BASE_URL`: the host name `windows-host` is replaced at startup with the WSL default
+  gateway (read from `/proc/net/route`), which is Windows in WSL2 NAT mode. Scheme, port and path
+  are kept. Any other host is used as written.
+- `LLAMA_API_KEY`: used only for the bot's own Matrix-side requests to llama-server.
+- `MATRIX_USER_USER_ID`: the only account whose replies can answer tool approvals. The bot refuses
+  to start with local chat enabled and this unset.
+- `LOCAL_LLM_TOOL_POLICY`: permission file, see below.
+- `LOCAL_LLM_WEB_PROXY_PORT`: port of the bot's web proxy on `127.0.0.1` (default 9321).
+
+Traffic path for the llama.cpp web interface:
+
+```
+browser (Windows, LAN, Tailscale, phone)
+  -> Windows 0.0.0.0:8080 (netsh portproxy)
+  -> WSL 127.0.0.1:9321 (this bot's proxy; mirrors chats to Matrix)
+  -> llama-server on Windows :8081 (from WSL: windows-host:8081)
+```
+
+The Windows firewall allows port 8081 only from 172.16.0.0/12. The proxy forwards the browser's own
+`Authorization` header and never adds the API key; requests without valid credentials get
+llama-server's 401 and are not mirrored.
+
+Browser conversations are mirrored automatically: each browser conversation (identified by the web
+UI's `X-Conversation-Id` header) maps to a Matrix thread containing its prompts, tool calls, tool
+results and streamed responses. Each request is compared with the last browser history the thread
+saw, so only new messages are posted; a regenerated answer or an edited earlier message is marked
+with `↩️ changed in the browser`. The browser's history is persisted with the thread, so a reply in
+Matrix can continue the conversation. Non-browser API requests are not mirrored unless they include
+`X-Matrix-Mirror: true`.
+
+The browser never waits on Matrix beyond a short bound: when the mirror cannot start within 5
+seconds (homeserver slow or down) the request is proxied unmirrored, live edits of the answer run
+beside the stream, and the final mirror update happens after the last byte was sent. Request
+bodies up to 256 MiB (pasted images and files) are accepted.
+
+Web thread headers use the same convention as agent sessions:
+`🟢 Local: <title>  ·  llama.cpp Web UI`. A new thread initially uses `New Chat`, then the bot
+edits it to the first non-empty line of the conversation's first user message. Prompts appear
+inside the thread under the configured human Matrix identity. The thread header and model
+responses are always sent by `AI-bot`.
+
+### Local chat: tools and approvals
+
+The model can call tools in a local thread. A tool call that is not auto-allowed is posted in the
+thread and waits for an answer from the `MATRIX_USER_USER_ID` account:
+
+- `y` or `yes` runs the call.
+- `n` or `no` refuses it and stops the round.
+- Any other text refuses the call and then becomes the next message to the model.
+
+A bare `y`/`yes`/`n`/`no` sent while a turn is running but nothing waits for approval (for example
+a second `y` to a request already answered) is answered with `🔐 nothing is waiting for approval`
+and does not stop the turn. With no turn running it is an ordinary message to the model.
+
+Messages from any other account in a local thread are logged and ignored: they neither answer
+an approval nor start a model turn, because auto-allowed tools include shell access. The same
+holds for `/local` from another account, and for `/del` or 🗑️ on a local thread. A pending approval is cancelled when the bot restarts,
+when the browser sends a request for the same conversation, when a new turn starts in the thread,
+or when the thread is deleted. A turn stops after 40 tool rounds.
+
+When the browser continues a conversation that has a Matrix-side turn running, the browser's
+history wins: the Matrix turn stops its model stream at once, lets a tool already running finish
+(its output is still shown in the thread) and stores nothing more in the thread's history.
+
+Permission file (`LOCAL_LLM_TOOL_POLICY`, default `~/.config/claude-slack-bot/local-llm-tools.json`):
+
+```json
+{"auto_allow": ["tool_name", "..."]}
+```
+
+Tools listed in `auto_allow` run without asking; every other tool, including unknown ones, asks.
+The bot writes a default list when the file does not exist. The file is read once at startup:
+restart the bot after editing it.
 
 ## Testing
 
@@ -167,9 +263,11 @@ journalctl --user -u claude-slack-bot -f
 
 ### Multi-host deployment
 
-The bot can run on more than one machine whose clone lives at a different
-path. To keep a single tracked systemd unit working everywhere, the unit
-references a per-host symlink rather than a hard-coded checkout path:
+The bot runs on more than one machine whose clone lives at a different
+path (canonical host: `~/git/priv/claude-slack-bot`; another at
+`~/git/Private/AI-slack-conversation`). To keep a single tracked systemd
+unit working everywhere, the unit references a per-host symlink rather
+than a hard-coded checkout path:
 
 ```
 ~/.local/share/claude-slack-bot/app  ->  <this host's checkout>
@@ -179,7 +277,7 @@ Each host creates that symlink once (step 3 of Install). The tracked
 `systemd/claude-slack-bot.service` is then identical on every host — no
 per-host edits, no path-fix commits that break the other machine on the
 next `git pull`. To move the daemon to a different checkout on a host,
-re-point the symlink and `systemctl --user restart claude-slack-bot`.
+just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 
 ## Implemented features
 
@@ -189,14 +287,59 @@ re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Top-level message per named session, thread per session lifetime (`m.thread` relations)
 - Codex/Gemini auto-registration with names like `codex-project-abcdef12`
 - Portable Codex rename prompt: `rn my-session`
-- Agent labels in Matrix messages: `[Claude]`, `[Codex]`, `[Gemini]`
-- Optional per-agent Matrix rooms via `MATRIX_ROOM_ID_CLAUDE`, `MATRIX_ROOM_ID_CODEX`, `MATRIX_ROOM_ID_GEMINI`
+- **Per-host Matrix rooms.** On startup the daemon resolves a room named after
+  the machine's hostname (e.g. `Monster-Desktop`), creating and inviting you to
+  it if it does not exist, and routes *all* providers there. Adding a daemon to
+  a new machine needs no config — it provisions its own room — and removing one
+  leaves the others untouched, which is what keeps work and private separate.
+  Disable with `SLACKBOT_ROOM_BY_HOSTNAME=0`; override the name with
+  `SLACKBOT_HOSTNAME`.
+- Top-level session labels read `Provider: topic · cwd`, e.g.
+  `🟢 Claude: ftp · /home/robin/git/priv/ftp`
+- **Thread deletion.** React 🗑️ on a thread's top-level message, or reply `/del`
+  (or `/delete`) inside the thread. Both redact the root and every descendant
+  (replies, edits, reactions) server-side for all clients, and clear the
+  session's registry binding so a still-live session opens a fresh thread next
+  time. The bot holds PL100 in rooms it created, so it can redact any sender's
+  events. Note this is *redaction*, not a database purge: content is gone but
+  an empty tombstone event remains, which only a Continuwuity server admin can
+  remove.
+- Optional per-agent Matrix rooms via `MATRIX_ROOM_ID_CLAUDE`, `MATRIX_ROOM_ID_CODEX`,
+  `MATRIX_ROOM_ID_GEMINI` (only consulted when per-host routing is disabled)
 - Event buffering for prompts that arrive before naming
 - Resume detection: same `session_id` → flips top-level back to 🟢
 - Name reclaim: new session adopting an existing name reuses the same thread
 - Reply routing: thread reply → `zellij action write-chars` into the originating pane
 - ✅/⚠️/🚫 Unicode reactions confirming delivery state
+- Claude's AskUserQuestion forms are posted to the thread by a `PreToolUse` hook (`hooks/question.sh`). Each reply answers the next question (option number, `1,3` for pick-any, or your own words, also on pick-any questions) and the bot names the next one; several answers can go in one reply, one per line or as numbers on one line. `cancel` dismisses the form. Replies are turned into the form's key presses
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
+- `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
+- `/resume <name>` reopens a Claude session the registry knows by session id, in that
+  session's own folder, so its Matrix thread re-binds; unknown names fall back to
+  `claude --resume <name>` from the home folder
+- `/new`, `/newCodex` and `/resume` reply `❌ Failed to spawn …` instead of ✅ when the agent
+  command exits right after starting (e.g. it is not on the `ai` Zellij session's PATH)
+- `/local <prompt>` starts a file-backed local-model conversation and streams responses through
+  Matrix message edits; only the configured human account can start or delete one
+- Local chat through llama.cpp's authenticated API; `windows-host` in `LOCAL_LLM_BASE_URL` resolves
+  to the WSL default gateway
+- Local-model tool calls with Matrix approvals (`y`/`n` from the configured human account), a
+  file-based auto-allow list, and a 40-round limit; pending approvals are cancelled on restart,
+  browser activity, a new turn, or deletion
+- Browser conversations through the web proxy are mirrored into Matrix threads
+- `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
+- **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
+  `ai` session by default, never touching your `main` workspace. The `ai`
+  session must be running — install `systemd/zellij-ai.service`
+  (`systemctl --user enable --now zellij-ai`) for the always-on path, or
+  run `zellij --session ai` in any pane once and press Ctrl+q to detach.
+  The bootstrap prepends `$HOME/bin` to `PATH`, so host wrappers such as
+  `$HOME/bin/codex` supply the model and permission policy. Override the Codex
+  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND`. If `ai` is down when a new-pane
+  command fires, the bot posts a clear error pointing at the bootstrap command.
+  The session name is configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`.
+  Existing `ai` sessions retain their original environment; after installing an
+  updated bootstrap, recreate the session when no agent panes are active.
 - Idempotent hook installer
 
 ## Planned features
@@ -205,14 +348,6 @@ re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Matrix slash commands beyond `/new` (`/cc-list`, `/cc-mute`, `/cc-status`)
 - Verbose mode posting individual tool calls
 - Truncation-with-link for very long responses
-- **Dedicated `ai` zellij session for agent panes.** Today `/new` spawns
-  into the same zellij session the human is using, which steals focus.
-  Move all agent panes into a separate `ai` session (the `ZellijActuator`
-  already takes a session name per call). The `/new` command would spawn
-  a new pane/tab in `ai` instead of `main`; the human's `main` session is
-  never touched. Configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`
-  already, but a one-time bootstrap (create `ai` session if missing,
-  attach the bot to it) would polish it.
 - **Multi-stage answer support.** CC's `AskUserQuestion` is multi-stage:
   pick an option, then provide a follow-up answer in a subsequent prompt.
   The bot currently treats every Matrix reply as a single typed string into
@@ -270,6 +405,16 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `local-llm` | Mirrored every llama.cpp web UI chat (incl. tool calls) into Matrix threads and let Matrix replies continue them with llama-server's tools, gated by a permission file and `y`/`n` approvals from Robin only; removed the 4B/idle-unload setup; port 8080 now goes through the bot proxy (Host header passed through for llama-server's same-origin tool check). | 2026-12-21 |
+| `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder; replaced the dead notification-based AskUserQuestion mirroring with `PreToolUse`/`PostToolUse` hooks so multi-question forms can be answered from Matrix. | 2026-12-20 |
+| `local-llm-response-debug` | Traced the unanswered 09:32 Matrix reply in the `local-llm` Claude thread to a stale Zellij pane and PID; the bot acknowledged delivery without a transcript prompt. | 2026-12-20 |
+| `heatpump-ha-codex` | Installed and debugged SmartIR for the Toshiba heat pump, normalized the learned BroadLink commands, and added paired 24/26 °C normal and High Power scripts and dashboard buttons. | 2026-12-17 |
+| `ConvoAnalysis` (pane 21) | A reused Zellij pane id rebound a `/new heatpump-HA` spawn to the 3-month-old ConvoAnalysis thread; limited pane-based auto-recovery to predecessors active in the last 6 h, kept this debugging session on ConvoAnalysis, renamed the Codex pane to `heatpump-HA-codex`, and spawned a fresh `heatpump-HA` Claude pane; fixed `/newCodex` (absolute `SLACKBOT_NEW_CODEX_PANE_COMMAND`) and Matrix replies never submitting in Codex (pause before Enter to clear its 120 ms paste window), made a failed pane spawn reply ❌ instead of ✅, and started new panes in the home folder. | 2026-12-16 |
+| `monster-desktop-chat-debug` | Diagnosed failed `/newCodex` spawning, stale-pane thread rebinding, and Codex instruction leakage in the Monster-Desktop Matrix room. | 2026-12-16 |
+| `deploy-latest-ai-chatbot` | Pulled `ai-zellij-session` through `ebcdbb0`, synced dependencies, installed current systemd/bootstrap files, restarted the Matrix bot, and verified `/healthz`. | 2026-12-02 |
+| `gemini-cli-fix` | Reinstalled stale May-25 Gemini bridge hooks via `hooks/install-gemini.sh` so Gemini sessions mirror into Matrix again. | 2026-11-21 |
+| `ai-chatbot-codex` | Added `/newCodex` for named Codex panes and exposed `$HOME/bin` to the dedicated `ai` Zellij session. | 2026-11-08 |
+| `ai-chatbot` | Added per-host Matrix rooms (hostname-named, auto-provisioned, all providers) with `Provider: topic · cwd` labels, and thread deletion via 🗑️ reaction or `/del` (redacts root + all descendants, clears the registry binding). Froze `main` as a stale baseline; `ai-zellij-session` is the living branch. | 2026-09-05 |
 | `matrix-thread-replies` | Fixed direct prompt/response hook fallback so Codex assistant replies mirror into the bound Matrix thread when transcript tailing is unavailable. | 2026-06-08 |
 | `obsidian-publish-rule` | Added a global `ExitPlanMode` hook that publishes plans to Obsidian `for_evaluation/<project>/` for mobile review, plus `reconcile_plans.py` for manual copy-back, and a CLAUDE.md rule. Source lives in `homelabs/Obsidian/plan-review/`, symlinked into `~/.claude/hooks/`. | 2026-05-30 |
 | `matrix-port` | Ported the daemon from Slack to Matrix (matrix-nio): replaced `slack_io`/`slack_poller`/`slack_commands`, renamed registry schema, rewrote `__main__` around `sync_forever`. | 2026-05-29 |

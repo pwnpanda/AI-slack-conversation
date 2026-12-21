@@ -10,10 +10,22 @@ import logging
 from typing import Any, Protocol
 
 from slackbot.events import (
+    agent_label,
     chunk_for_matrix,
     format_event,
-    parse_ask_user_question,
     top_level_text,
+)
+from slackbot.question_form import (
+    CANCEL_REPLIES,
+    Keys,
+    Question,
+    Step,
+    Text,
+    format_questions,
+    next_question_hint,
+    parse_questions,
+    plan_answer,
+    questions_to_json,
 )
 from slackbot.registry import Registry
 
@@ -27,23 +39,6 @@ _MAX_PENDING_ECHO = 64
 # reverting to the steady-state 🟢. Any new bot post within this window
 # resets the timer.
 _RECENT_MARKER_SECONDS = 60.0
-
-
-def _option_index_for_reply(text: str, pending: dict | None) -> int | None:
-    """Return zero-based option index if *text* is a bare option number and a
-    question is pending with that option. None means "deliver as text"."""
-    if pending is None:
-        return None
-    options = pending.get("options") if isinstance(pending, dict) else None
-    if not isinstance(options, list) or not options:
-        return None
-    stripped = text.strip()
-    if not stripped.isdigit():
-        return None
-    idx = int(stripped) - 1
-    if 0 <= idx < len(options):
-        return idx
-    return None
 
 
 def _echo_key(text: str) -> str:
@@ -160,9 +155,6 @@ class Worker:
         if uuid in self._posted_uuids:
             return
         await self._mark_pending_notification_resolved()
-        # A fresh assistant response means CC consumed the prior question's
-        # answer; any stale pending_question state is no longer relevant.
-        self._reg.clear_pending_question(self._sid)
         data: dict[str, Any] = {"text": ev.get("text", "")}
         tool_summary = ev.get("tool_summary")
         if tool_summary:
@@ -170,6 +162,10 @@ class Worker:
         await self._mirror("response", data, uuid)
 
     async def _on_notification(self, ev: dict[str, Any]) -> None:
+        # The question hook already posted this form with answering
+        # instructions; a permission notice for it would only mislead.
+        if str(ev.get("tool_request", "")).startswith("AskUserQuestion("):
+            return
         sess = self._reg.get_session(self._sid)
         if sess is None:
             return
@@ -179,9 +175,11 @@ class Worker:
             "context": ev.get("context", ""),
             "agent": sess.agent,
         }
-        if sess.name is None or sess.matrix_thread_root is None:
+        bound = await self._ensure_thread_root(sess)
+        if bound is None:
             self._reg.buffer_event(self._sid, "notification", json.dumps(data))
             return
+        sess = bound
         await self._mark_pending_notification_resolved()
         text = format_event("notification", data)
         chunks = chunk_for_matrix(text)
@@ -198,15 +196,40 @@ class Worker:
         self._reg.set_pending_notification(
             self._sid, first_event_id, chunks[0], sess.matrix_room_id
         )
-        # If this notification is an AskUserQuestion, remember the option list
-        # so a numeric reply navigates by arrow keys rather than landing in
-        # the "Other" text field. Any other notification clears the state.
-        question = parse_ask_user_question(str(ev.get("tool_request", "")))
-        if question is not None:
-            self._reg.set_pending_question(self._sid, question["options"])
-        else:
-            self._reg.clear_pending_question(self._sid)
         await self._mark_thread_fresh()
+
+    async def _on_question(self, ev: dict[str, Any]) -> None:
+        """Post Claude's AskUserQuestion form and remember it for the reply."""
+        questions = parse_questions(ev.get("questions"))
+        sess = self._reg.get_session(self._sid)
+        if not questions or sess is None:
+            log.warning("worker[%s] unusable question event ignored", self._sid)
+            return
+        sess = await self._ensure_thread_root(sess)
+        if sess is None:
+            log.warning("worker[%s] question for an unnamed session not posted", self._sid)
+            return
+        await self._mark_pending_notification_resolved()
+        chunks = chunk_for_matrix(f"[{agent_label(sess.agent)}] ❓ " + format_questions(questions))
+        first_event_id = None
+        for chunk in chunks:
+            event_id = await self._matrix.post_in_thread(
+                sess.matrix_thread_root, chunk, room_id=sess.matrix_room_id
+            )
+            first_event_id = first_event_id or event_id
+        assert first_event_id is not None
+        # Registered as the pending notification so it is marked resolved
+        # once the form is answered.
+        self._reg.set_pending_notification(
+            self._sid, first_event_id, chunks[0], sess.matrix_room_id
+        )
+        self._reg.set_pending_question(self._sid, questions_to_json(questions))
+        await self._mark_thread_fresh()
+
+    async def _on_question_done(self, ev: dict[str, Any]) -> None:
+        """The form was answered (from Matrix or in the pane)."""
+        self._reg.clear_pending_question(self._sid)
+        await self._mark_pending_notification_resolved()
 
     async def _on_error(self, ev: dict[str, Any]) -> None:
         await self._mark_pending_notification_resolved()
@@ -226,46 +249,67 @@ class Worker:
                 room_id=room_id,
             )
             return
-        # If CC is mid-AskUserQuestion and the reply is a bare option number,
-        # navigate the TUI with arrow keys instead of typing the digit (which
-        # would land in the "Other" free-text field on CC's question UI).
-        pending = self._reg.get_pending_question(self._sid)
-        option_index = _option_index_for_reply(text, pending)
-        try:
-            if option_index is not None:
-                keys = ["Down"] * option_index + ["Enter"]
-                await self._actuator.deliver_keys(sess.zellij_session, sess.zellij_pane_id, keys)
-                # CC's transcript records the selected option's LABEL as a
-                # user prompt, not the digit we received from Matrix.
-                # Pre-stage that label in the echo set so the resulting
-                # prompt event isn't mirrored back here as a duplicate
-                # 👤 message of what the user just answered.
-                if pending is not None:
-                    options = pending.get("options") or []
-                    if 0 <= option_index < len(options):
-                        label = options[option_index].get("label") or ""
-                        if label:
-                            self._remember_echo(label)
-                self._reg.clear_pending_question(self._sid)
-            else:
-                await self._actuator.deliver(sess.zellij_session, sess.zellij_pane_id, text)
-                # Free-form text answer goes into the "Other" field if a
-                # question was pending; clear state so the next reply isn't
-                # mis-routed if CC actually moved past the question.
-                if pending is not None:
-                    self._reg.clear_pending_question(self._sid)
-        except Exception as exc:
-            await self._matrix.post_in_thread(
-                sess.matrix_thread_root or "",
-                f"❌ delivery failed: {exc}",
-                room_id=room_id,
-            )
-            await self._matrix.react(msg_ts, "warning", room_id=room_id)
+        form = self._reg.get_pending_question(self._sid) or {}
+        questions = parse_questions(form.get("questions"))
+        if questions:
+            await self._answer_form(sess, questions, int(form.get("answered") or 0), text, msg_ts)
             return
-        if option_index is None:
-            self._remember_echo(text)
+        try:
+            await self._actuator.deliver(sess.zellij_session, sess.zellij_pane_id, text)
+        except Exception as exc:
+            await self._report_delivery_failure(sess, msg_ts, exc)
+            return
+        self._remember_echo(text)
         await self._mark_pending_notification_resolved()
         await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
+
+    async def _answer_form(
+        self,
+        sess: Any,
+        questions: tuple[Question, ...],
+        answered: int,
+        text: str,
+        msg_ts: str,
+    ) -> None:
+        """Answer the open AskUserQuestion form by driving its TUI.
+
+        Each reply answers the next unanswered question (or several, see
+        plan_answer); the form is submitted once the last one is answered.
+        """
+        if text.strip().lower() in CANCEL_REPLIES:
+            steps: list[Step] = [Keys(("Esc",))]
+            answered = len(questions)
+        else:
+            steps, answered = plan_answer(text, questions, answered)
+        session, pane = sess.zellij_session, sess.zellij_pane_id
+        try:
+            for step in steps:
+                if isinstance(step, Text):
+                    await self._actuator.deliver(session, pane, step.text)
+                else:
+                    await self._actuator.deliver_keys(session, pane, list(step.keys))
+        except Exception as exc:
+            await self._report_delivery_failure(sess, msg_ts, exc)
+            return
+        await self._matrix.react(msg_ts, "white_check_mark", room_id=sess.matrix_room_id)
+        if answered < len(questions):
+            self._reg.set_pending_question(self._sid, questions_to_json(questions), answered)
+            await self._matrix.post_in_thread(
+                sess.matrix_thread_root or "",
+                next_question_hint(questions, answered),
+                room_id=sess.matrix_room_id,
+            )
+            return
+        self._reg.clear_pending_question(self._sid)
+        await self._mark_pending_notification_resolved()
+
+    async def _report_delivery_failure(self, sess: Any, msg_ts: str, exc: Exception) -> None:
+        await self._matrix.post_in_thread(
+            sess.matrix_thread_root or "",
+            f"❌ delivery failed: {exc}",
+            room_id=sess.matrix_room_id,
+        )
+        await self._matrix.react(msg_ts, "warning", room_id=sess.matrix_room_id)
 
     async def _mark_pending_notification_resolved(self) -> None:
         """Edit the previously posted notification to indicate it's no longer
@@ -282,14 +326,57 @@ class Worker:
         except Exception:
             log.exception("worker[%s] failed to mark notification resolved", self._sid)
 
+    async def _ensure_thread_root(self, sess: Any) -> Any | None:
+        """Return the session with a thread root guaranteed, or None if it
+        cannot have one yet because the session is still unnamed.
+
+        A top-level is normally posted once, when a session is first named. A
+        session that changes rooms has to drop its root — the root event only
+        exists in the old room — and the naming path never fires again for an
+        already-named session. Without recreating it here such a session would
+        buffer its output forever, which is exactly what a room switch caused.
+        """
+        if sess.matrix_thread_root is not None:
+            return sess
+        if sess.name is None:
+            return None
+        event_id = await self._matrix.post_top_level(
+            top_level_text(sess.name, sess.cwd, sess.status, sess.agent),
+            room_id=sess.matrix_room_id,
+        )
+        self._reg.set_matrix_thread_root(self._sid, event_id)
+        log.info(
+            "worker[%s] recreated top-level %s in %s",
+            self._sid,
+            event_id,
+            sess.matrix_room_id,
+        )
+        refreshed = self._reg.get_session(self._sid)
+        if refreshed is not None:
+            await self._replay_buffered(refreshed)
+        return refreshed
+
+    async def _replay_buffered(self, sess: Any) -> None:
+        """Post everything buffered while the session had no thread, oldest
+        first, so the recreated thread keeps the output it accumulated."""
+        for buffered in self._reg.drain_unposted(self._sid):
+            data = json.loads(buffered.payload)
+            for chunk in chunk_for_matrix(format_event(buffered.kind, data)):
+                await self._matrix.post_in_thread(
+                    sess.matrix_thread_root, chunk, room_id=sess.matrix_room_id
+                )
+            self._reg.mark_event_posted(buffered.id, "replayed")
+
     async def _mirror(self, kind: str, data: dict[str, Any], uuid: str | None) -> None:
         sess = self._reg.get_session(self._sid)
         if sess is None:
             return
-        if sess.name is None or sess.matrix_thread_root is None:
-            # Buffer for replay when /rn or auto-recovery binds the thread.
+        bound = await self._ensure_thread_root(sess)
+        if bound is None:
+            # Still unnamed: buffer for replay when /rn binds the thread.
             self._reg.buffer_event(self._sid, kind, json.dumps({**data, "agent": sess.agent}))
             return
+        sess = bound
         # Prompts originate from the human; if a user-puppet client is wired
         # up, post them under the user's identity with no '[Claude] 👤'
         # prefix — Element shows the user's avatar/displayname inline so

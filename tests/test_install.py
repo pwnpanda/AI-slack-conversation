@@ -31,7 +31,12 @@ def test_install_creates_settings_with_hooks(tmp_path: Path) -> None:
         assert key in hook_blocks
         command = hook_blocks[key][-1]["hooks"][0]["command"]
         assert command.startswith("SLACKBOT_AGENT=claude ")
+    for key in ("PreToolUse", "PostToolUse"):
+        block = hook_blocks[key][-1]
+        assert block["matcher"] == "AskUserQuestion"
+        assert block["hooks"][0]["command"].endswith("/question.sh")
     installed_dir = claude_home / ".claude" / "hooks" / "claude-slack-bot"
+    assert (installed_dir / "question.sh").stat().st_mode & 0o111
     assert (installed_dir / "session_start.sh").is_file()
     assert (installed_dir / "session_start.sh").stat().st_mode & 0o111
 

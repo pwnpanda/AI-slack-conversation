@@ -16,11 +16,11 @@ fi
 # input" notifications are noise in bypass-permissions mode, so the hook
 # drops them entirely instead of POSTing.
 case "$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')" in
-  *permission*|*approve*|*allow*|*needs\ your*) ;;
-  *)
-    printf '{}\n'
-    exit 0
-    ;;
+*permission* | *approve* | *allow* | *needs\ your*) ;;
+*)
+  printf '{}\n'
+  exit 0
+  ;;
 esac
 
 # Enrich with context: last assistant text + the most-recent tool_use, so
@@ -43,13 +43,13 @@ if [ -n "$transcript" ] && [ -r "$transcript" ]; then
     fi
   done < <(tac "$transcript" 2>/dev/null)
 
-  tool_request="$(tac "$transcript" 2>/dev/null \
-    | jq -r 'select(.message.role == "assistant") | .message.content
+  tool_request="$(tac "$transcript" 2>/dev/null |
+    jq -r 'select(.message.role == "assistant") | .message.content
               | if type == "array" then
                   (map(select(.type == "tool_use")) | last
                     | if . then "\(.name)(\(.input | tojson))" else empty end)
-                else empty end' 2>/dev/null \
-    | awk 'NF { print; exit }' || true)"
+                else empty end' 2>/dev/null |
+    awk 'NF { print; exit }' || true)"
 fi
 
 cc_pid="$PPID"
@@ -57,10 +57,11 @@ payload="$(jq -n \
   --arg sid "$sid" --arg agent "$agent" --arg m "$msg" \
   --arg ctx "$context" --arg tool "$tool_request" \
   --arg zs "${ZELLIJ_SESSION_NAME:-}" --arg zp "${ZELLIJ_PANE_ID:-}" \
+  --arg tx "$transcript" \
   --argjson cc_pid "$cc_pid" \
   '{v:1,kind:"notification",session_id:$sid,agent:$agent,message:$m,
      context:$ctx,tool_request:$tool,
-     zellij_session:$zs,zellij_pane_id:$zp,cc_pid:$cc_pid}')"
+     zellij_session:$zs,zellij_pane_id:$zp,transcript_path:$tx,cc_pid:$cc_pid}')"
 curl -fsS --max-time 1 -H 'content-type: application/json' \
   -d "$payload" "http://127.0.0.1:${PORT}/event" >/dev/null 2>&1 || true
 printf '{}\n'

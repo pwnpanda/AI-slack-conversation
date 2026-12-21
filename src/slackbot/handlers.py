@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import PurePath
 from typing import Any
 
+from slackbot.codex_route import CodexRouteResolver, resolve_codex_route
 from slackbot.events import top_level_text
 from slackbot.process_liveness import session_is_alive
 from slackbot.registry import Registry
@@ -19,10 +20,18 @@ log = logging.getLogger(__name__)
 
 
 class EventHandlers:
-    def __init__(self, reg: Registry, supervisor: Supervisor, matrix) -> None:
+    def __init__(
+        self,
+        reg: Registry,
+        supervisor: Supervisor,
+        matrix,
+        *,
+        codex_route_resolver: CodexRouteResolver = resolve_codex_route,
+    ) -> None:
         self._reg = reg
         self._sup = supervisor
         self._matrix = matrix
+        self._codex_route_resolver = codex_route_resolver
         # Strong refs to in-flight background edit tasks so asyncio doesn't
         # garbage-collect them mid-await (RUF006).
         self._inflight_edits: set[asyncio.Task] = set()
@@ -33,12 +42,35 @@ class EventHandlers:
         if not sid:
             log.warning("event missing session_id: %r", event)
             return
+        event = self._route_codex_event(event)
         method = getattr(self, f"_on_{kind}", None)
         if method is None:
             log.warning("no handler for kind=%s", kind)
             return
         await method(event)
         await self._sup.touch(sid)
+
+    def _route_codex_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        sid = str(event["session_id"])
+        sess = self._reg.get_session(sid)
+        agent = _agent(event.get("agent") or (sess.agent if sess else None))
+        if agent != "codex":
+            return event
+        cwd = str(event.get("cwd") or (sess.cwd if sess else ""))
+        transcript_path = event.get("transcript_path") or (sess.transcript_path if sess else None)
+        route = self._codex_route_resolver(sid, cwd, transcript_path)
+        routed = dict(event)
+        if route is None:
+            routed["zellij_session"] = None
+            routed["zellij_pane_id"] = None
+            routed["cc_pid"] = None
+            routed["_codex_route_unresolved"] = True
+            log.warning("no unique Codex TUI route for session %s", sid)
+            return routed
+        routed["zellij_session"] = route.zellij_session
+        routed["zellij_pane_id"] = route.zellij_pane_id
+        routed["cc_pid"] = route.pid
+        return routed
 
     async def _on_start(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]
@@ -61,6 +93,9 @@ class EventHandlers:
             transcript_path=transcript_path,
         )
 
+        # A (re)started process never inherits an open question form: a form
+        # left over from the previous process would turn replies into keys.
+        self._reg.clear_pending_question(sid)
         if transcript_path:
             self._sup.attach_reader(sid, transcript_path)
         await self._sup.get_or_create(sid)
@@ -95,7 +130,7 @@ class EventHandlers:
             )
             return
 
-        if _auto_registers(agent):
+        if _auto_registers(agent) and not ev.get("_codex_route_unresolved"):
             await self._on_name(
                 {
                     "kind": "name",
@@ -153,6 +188,7 @@ class EventHandlers:
     async def _on_end(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]
         self._reg.set_status(sid, "ended")
+        self._reg.clear_pending_question(sid)
         sess = self._reg.get_session(sid)
         if sess and sess.name and sess.matrix_thread_root:
             await self._matrix.edit_top_level(
@@ -176,31 +212,49 @@ class EventHandlers:
             }
         )
 
-    async def _on_prompt(self, ev: dict[str, Any]) -> None:
+    async def _on_question(self, ev: dict[str, Any]) -> None:
+        """Claude opened an AskUserQuestion form (PreToolUse hook)."""
         sid = ev["session_id"]
-        # Transcript reader is preferred because it carries stable uuids for
-        # dedupe. Direct hook events remain the fallback for agents/sessions
-        # that do not expose a transcript_path.
         self._refresh_runtime(sid, ev)
-        sess = self._reg.get_session(sid)
-        if sess is None or sess.transcript_path:
-            return
         worker = await self._sup.get_or_create(sid)
-        await worker.enqueue({"kind": "prompt", "text": ev.get("text", "")})
+        await worker.enqueue({"kind": "question", "questions": ev.get("questions")})
+
+    async def _on_question_done(self, ev: dict[str, Any]) -> None:
+        """The AskUserQuestion form was answered (PostToolUse hook)."""
+        sid = ev["session_id"]
+        self._refresh_runtime(sid, ev)
+        worker = await self._sup.get_or_create(sid)
+        await worker.enqueue({"kind": "question_done"})
+
+    async def _on_prompt(self, ev: dict[str, Any]) -> None:
+        await self._mirror_hook_text(ev, "prompt")
 
     async def _on_response(self, ev: dict[str, Any]) -> None:
+        await self._mirror_hook_text(ev, "response")
+
+    async def _mirror_hook_text(self, ev: dict[str, Any], kind: str) -> None:
+        """Mirror text carried by the hook itself, for agents with no transcript.
+
+        Claude and Codex both write a transcript that the reader mirrors, so
+        this is the fallback for a session we cannot tail. Both conditions
+        matter: `transcript_path` can be stale-NULL on a row auto-created by a
+        hook payload, and an attached reader means the same text is already on
+        its way to Matrix — mirroring here too posts it twice.
+        """
         sid = ev["session_id"]
-        # Same fallback as _on_prompt. When transcript tailing is unavailable,
-        # Stop-hook response events are the only assistant output source.
         self._refresh_runtime(sid, ev)
+        # A submitted prompt or a finished turn means no question form is open
+        # any more, e.g. it was dismissed in the pane without PostToolUse firing.
+        # A stale form would make later replies drive keys instead of typing.
+        self._reg.clear_pending_question(sid)
         sess = self._reg.get_session(sid)
-        if sess is None or sess.transcript_path:
+        text = str(ev.get("text", ""))
+        if sess is None or not text:
             return
-        text = ev.get("text", "")
-        if not text:
+        if sess.transcript_path or self._sup.has_reader(sid):
             return
         worker = await self._sup.get_or_create(sid)
-        await worker.enqueue({"kind": "response", "text": text})
+        await worker.enqueue({"kind": kind, "text": text})
 
     async def _on_error(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]
@@ -231,11 +285,29 @@ class EventHandlers:
             log.info("auto-created session row for unknown sid %s (agent=%s)", sid, agent)
             if sess is None:
                 return
-        cc_pid = _int_or_none(ev.get("cc_pid"))
+        # Back-fill the transcript path from any hook that carries one. A row
+        # created from a payload that omitted it would otherwise never get a
+        # reader, leaving the hook-text fallback mirroring a session we can
+        # tail properly — and posting each prompt twice once one does attach.
+        new_transcript = ev.get("transcript_path")
+        if new_transcript and not sess.transcript_path:
+            self._reg.set_transcript_path(sid, new_transcript)
+            sess = self._reg.get_session(sid) or sess
+        unresolved_codex_route = bool(ev.get("_codex_route_unresolved"))
+        if unresolved_codex_route:
+            self._reg.clear_runtime_route(sid)
+            sess = self._reg.get_session(sid) or sess
+        cc_pid = None if unresolved_codex_route else _int_or_none(ev.get("cc_pid"))
+        zellij_session = (
+            None if unresolved_codex_route else (ev.get("zellij_session") or sess.zellij_session)
+        )
+        zellij_pane_id = (
+            None if unresolved_codex_route else (ev.get("zellij_pane_id") or sess.zellij_pane_id)
+        )
         self._reg.refresh_liveness(
             sid,
-            ev.get("zellij_session") or sess.zellij_session,
-            ev.get("zellij_pane_id") or sess.zellij_pane_id,
+            zellij_session,
+            zellij_pane_id,
             cc_pid,
         )
         # Back-fill cwd when a later hook supplies a real value. Top-level
@@ -304,7 +376,9 @@ def _auto_name(agent: str, cwd: str, sid: str) -> str:
 
 
 def _int_or_none(value: object) -> int | None:
+    if not isinstance(value, str | bytes | int | float):
+        return None
     try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
+        return int(value)
+    except (OverflowError, TypeError, ValueError):
         return None

@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from slackbot.codex_route import CodexRoute
 from slackbot.handlers import EventHandlers
 from slackbot.registry import Registry
 from slackbot.supervisor import Supervisor
@@ -99,7 +100,8 @@ async def test_claude_start_creates_row(reg: Registry, sup: Supervisor) -> None:
 @pytest.mark.asyncio
 async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> None:
     matrix = FakeMatrixIO()
-    h = EventHandlers(reg, sup, matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
     await h.handle(_start(agent="codex"))
     sess = reg.get_session("s1")
     assert sess is not None
@@ -111,12 +113,68 @@ async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> Non
 
 
 @pytest.mark.asyncio
+async def test_unroutable_codex_start_does_not_create_thread(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+
+    await h.handle(_start(agent="codex"))
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert sess.name is None
+    assert matrix.top_level_posts == []
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_start_uses_resolved_tui_route(reg: Registry, sup: Supervisor) -> None:
+    matrix = FakeMatrixIO()
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
+
+    await h.handle(_start(agent="codex", pane="3") | {"cc_pid": 100})
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == ("main", "11", 200)
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_codex_route_clears_shared_daemon_route(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    reg.upsert_session("s1", "/x", "main", "3", agent="codex", cc_pid=100)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+
+    await h.handle(
+        {
+            "kind": "prompt",
+            "session_id": "s1",
+            "agent": "codex",
+            "text": "hello",
+            "zellij_session": "main",
+            "zellij_pane_id": "3",
+            "cc_pid": 100,
+        }
+    )
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id, sess.cc_pid) == (None, None, None)
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_name_event_posts_top_level(reg: Registry, sup: Supervisor) -> None:
     matrix = FakeMatrixIO()
     h = EventHandlers(reg, sup, matrix)
     await h.handle(_start())
     await h.handle({"kind": "name", "session_id": "s1", "name": "myproj"})
-    assert matrix.top_level_posts == ["🟢 [Claude] myproj  ·  /x"]
+    assert matrix.top_level_posts == ["🟢 Claude: myproj  ·  /x"]
     sess = reg.get_session("s1")
     assert sess is not None and sess.name == "myproj"
     assert sess.matrix_thread_root is not None
@@ -186,7 +244,13 @@ async def test_notification_enqueues_into_worker(
 async def test_direct_prompt_and_response_mirror_without_transcript(
     reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO
 ) -> None:
-    h = EventHandlers(reg, sup, shared_matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(
+        reg,
+        sup,
+        shared_matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: route,
+    )
     await h.handle(_start(agent="codex"))
     sess = reg.get_session("s1")
     assert sess is not None and sess.matrix_thread_root is not None
@@ -206,7 +270,13 @@ async def test_direct_response_does_not_duplicate_transcript_backed_session(
 ) -> None:
     transcript = tmp_path / "tx.jsonl"
     transcript.write_text("")
-    h = EventHandlers(reg, sup, shared_matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="11", pid=200)
+    h = EventHandlers(
+        reg,
+        sup,
+        shared_matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: route,
+    )
     await h.handle(_start(agent="codex") | {"transcript_path": str(transcript)})
     sess = reg.get_session("s1")
     assert sess is not None and sess.matrix_thread_root is not None
@@ -250,7 +320,9 @@ async def test_event_after_ended_self_heals_status_and_reattaches_reader(
     transcript.write_text("")
     await h.handle(_start(sid="s1") | {"transcript_path": str(transcript)})
     await h.handle({"kind": "end", "session_id": "s1", "reason": "exit"})
-    assert reg.get_session("s1").status == "ended"
+    session = reg.get_session("s1")
+    assert session is not None
+    assert session.status == "ended"
     assert "s1" not in sup._readers
     # A fresh hook event arrives — CC must be back.
     await h.handle(
@@ -260,6 +332,127 @@ async def test_event_after_ended_self_heals_status_and_reattaches_reader(
             "message": "Claude needs your permission to use Bash",
         }
     )
-    assert reg.get_session("s1").status == "active"
+    session = reg.get_session("s1")
+    assert session is not None
+    assert session.status == "active"
     assert "s1" in sup._readers
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_hook_text_not_mirrored_while_transcript_reader_attached(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path
+) -> None:
+    """A stale NULL transcript_path must not re-enable the hook-text fallback.
+
+    prompt.sh/stop.sh payloads can reach a session row that was auto-created
+    without a transcript_path. The attached reader is the real signal that
+    something else already mirrors this text; mirroring it here too posts the
+    same prompt twice.
+    """
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("")
+    h = EventHandlers(reg, sup, shared_matrix)
+    await h.handle(_start() | {"transcript_path": str(transcript)})
+    await h.handle({"kind": "name", "session_id": "s1", "name": "myproj"})
+    assert sup.has_reader("s1")
+    # Simulate the row having been created by a hook that carried no path.
+    reg._c().execute("UPDATE sessions SET transcript_path=NULL WHERE cc_session_id='s1'")
+
+    await h.handle({"kind": "prompt", "session_id": "s1", "text": "hello"})
+    await h.handle({"kind": "response", "session_id": "s1", "text": "hi"})
+    await asyncio.sleep(0.05)
+
+    assert shared_matrix.thread_posts == []
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_prompt_hook_backfills_transcript_path_and_attaches_reader(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path
+) -> None:
+    """A row auto-created from a payload that carried no transcript_path must
+    pick one up from a later hook, otherwise the reader never attaches and the
+    hook-text fallback keeps mirroring a session we could tail properly."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("")
+    h = EventHandlers(reg, sup, shared_matrix)
+    # Row exists but predates any payload that carried a transcript path.
+    await h.handle(_start())
+    session = reg.get_session("s1")
+    assert session is not None
+    assert session.transcript_path is None
+    assert not sup.has_reader("s1")
+
+    await h.handle(
+        {
+            "kind": "prompt",
+            "session_id": "s1",
+            "text": "hello",
+            "cwd": "/x",
+            "transcript_path": str(transcript),
+        }
+    )
+    await asyncio.sleep(0.05)
+
+    session = reg.get_session("s1")
+    assert session is not None
+    assert session.transcript_path == str(transcript)
+    assert sup.has_reader("s1")
+    assert shared_matrix.thread_posts == []
+    await sup.shutdown()
+
+
+_QUESTIONS = [{"question": "Pick?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]
+
+
+@pytest.mark.asyncio
+async def test_question_hook_posts_form_in_thread(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO
+) -> None:
+    h = EventHandlers(reg, sup, shared_matrix)
+    await h.handle(_start())
+    reg.set_name("s1", "proj")
+    reg.set_matrix_thread_root("s1", "$TOP:server")
+    await h.handle({"kind": "question", "session_id": "s1", "questions": _QUESTIONS})
+    await asyncio.sleep(0.05)
+
+    assert any("❓" in text and "1. A" in text for _, text in shared_matrix.thread_posts)
+    assert reg.get_pending_question("s1") is not None
+    await h.handle({"kind": "question_done", "session_id": "s1"})
+    await asyncio.sleep(0.05)
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_finished_turn_clears_a_stale_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({"kind": "response", "session_id": "s1", "text": "done"})
+
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_restarted_session_drops_the_old_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({**_start(), "resumed": True})
+
+    assert reg.get_pending_question("s1") is None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ended_session_drops_its_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({"kind": "end", "session_id": "s1"})
+
+    assert reg.get_pending_question("s1") is None
     await sup.shutdown()

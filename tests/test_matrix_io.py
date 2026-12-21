@@ -1,8 +1,11 @@
+import asyncio
 from dataclasses import dataclass, field
 
+import nio
 import pytest
+from aiohttp import web
 
-from slackbot.matrix_io import MatrixIO, _emoji_for
+from slackbot.matrix_io import MatrixIO, _emoji_for, is_bridged_user_post
 
 
 @dataclass
@@ -18,6 +21,38 @@ class FakeMatrixClient:
     async def room_send(self, room_id, message_type, content, **kwargs):
         self.sent.append({"room_id": room_id, "message_type": message_type, "content": content})
         return FakeRoomSendResponse(event_id=self.next_event_id)
+
+
+@dataclass
+class BlockingMatrixClient:
+    first_started: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    active_calls: int = 0
+    max_active_calls: int = 0
+
+    async def room_send(self, room_id, message_type, content, **kwargs):
+        self.active_calls += 1
+        self.max_active_calls = max(self.max_active_calls, self.active_calls)
+        self.first_started.set()
+        await self.release.wait()
+        self.active_calls -= 1
+        return FakeRoomSendResponse()
+
+
+@pytest.mark.asyncio
+async def test_matrix_writes_are_serialized() -> None:
+    fake = BlockingMatrixClient()
+    io = MatrixIO(fake, room_id="!default:server")
+    first = asyncio.create_task(io.post_top_level("first"))
+    await fake.first_started.wait()
+    second = asyncio.create_task(io.post_top_level("second"))
+    await asyncio.sleep(0)
+
+    assert fake.max_active_calls == 1
+
+    fake.release.set()
+    await asyncio.gather(first, second)
+    assert fake.max_active_calls == 1
 
 
 @pytest.mark.asyncio
@@ -186,6 +221,7 @@ async def test_as_user_routes_through_user_client_and_records_self_post() -> Non
     # Bot client untouched, user client received the post.
     assert bot_client.sent == []
     assert len(user_client.sent) == 1
+    assert is_bridged_user_post(user_client.sent[0]["content"])
     # The self-post hook fired so the daemon's dedupe set can ignore the
     # event when it comes back via the bot's sync.
     assert self_posts == ["$user:server"]
@@ -206,6 +242,7 @@ async def test_as_user_false_keeps_bot_path_and_does_not_record_self_post() -> N
     assert eid == "$bot:server"
     assert len(bot_client.sent) == 1
     assert user_client.sent == []
+    assert not is_bridged_user_post(bot_client.sent[0]["content"])
     # No self-post recording — bot-account posts come back via sync and
     # are filtered by event.sender == bot.user_id, not by event_id dedupe.
     assert self_posts == []
@@ -219,3 +256,77 @@ async def test_no_user_client_means_as_user_falls_back_to_bot_client() -> None:
     # Requesting as_user with no user client wired: silently use the bot.
     await io.post_in_thread("$root:server", "ok", as_user=True)
     assert len(bot_client.sent) == 1
+    assert not is_bridged_user_post(bot_client.sent[0]["content"])
+
+
+def _sliding_relations_app(
+    thread: list[dict], seen_requests: list[dict], status: int = 200
+) -> web.Application:
+    """Mimic Continuwuity's /relations: newest-first pages of 100 whose
+    next_batch steps back only one event, so consecutive pages overlap."""
+
+    async def relations(request: web.Request) -> web.Response:
+        seen_requests.append(dict(request.query))
+        if status != 200:
+            return web.Response(status=status, text="nope")
+        offset = int(request.query.get("from", "0"))
+        limit = int(request.query["limit"])
+        chunk = thread[offset : offset + limit]
+        body: dict = {"chunk": chunk}
+        if offset + limit < len(thread):
+            body["next_batch"] = str(offset + 1)
+        return web.json_response(body)
+
+    app = web.Application()
+    app.router.add_get("/_matrix/client/v1/rooms/{room}/relations/{root}", relations)
+    return app
+
+
+@dataclass
+class FakeRestClient:
+    homeserver: str
+    access_token: str = "tok"
+    redact_response: object = None
+
+    async def room_redact(self, room_id, event_id, reason=None):
+        return self.redact_response
+
+
+def _child(n: int, redacted: bool = False) -> dict:
+    event: dict = {"event_id": f"$c{n}"}
+    if redacted:
+        event["unsigned"] = {"redacted_because": {"event_id": "$r"}}
+    return event
+
+
+async def test_thread_event_ids_dedupes_overlapping_pages(aiohttp_server) -> None:
+    thread = [_child(n) for n in range(250, 0, -1)]
+    requests: list[dict] = []
+    server = await aiohttp_server(_sliding_relations_app(thread, requests))
+    io = MatrixIO(FakeRestClient(str(server.make_url(""))), room_id="!r:server")
+    ids = await io.thread_event_ids("!r:server", "$root")
+    assert ids == [e["event_id"] for e in thread] + ["$root"]
+    assert requests[0] == {"recurse": "true", "limit": "100"}
+
+
+async def test_thread_event_ids_skips_already_redacted(aiohttp_server) -> None:
+    thread = [_child(3), _child(2, redacted=True), _child(1)]
+    server = await aiohttp_server(_sliding_relations_app(thread, []))
+    io = MatrixIO(FakeRestClient(str(server.make_url(""))), room_id="!r:server")
+    assert await io.thread_event_ids("!r:server", "$root") == ["$c3", "$c1", "$root"]
+
+
+async def test_thread_event_ids_raises_on_http_error(aiohttp_server) -> None:
+    server = await aiohttp_server(_sliding_relations_app([], [], status=403))
+    io = MatrixIO(FakeRestClient(str(server.make_url(""))), room_id="!r:server")
+    with pytest.raises(RuntimeError, match="403"):
+        await io.thread_event_ids("!r:server", "$root")
+
+
+async def test_redact_raises_on_error_response() -> None:
+    client = FakeRestClient(
+        "http://unused", redact_response=nio.RoomRedactError("slow down", "M_LIMIT_EXCEEDED")
+    )
+    io = MatrixIO(client, room_id="!r:server")
+    with pytest.raises(RuntimeError, match="M_LIMIT_EXCEEDED"):
+        await io.redact("!r:server", "$e")
