@@ -327,6 +327,10 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   file-based auto-allow list, and a 40-round limit; pending approvals are cancelled on restart,
   browser activity, a new turn, or deletion
 - Browser conversations through the web proxy are mirrored into Matrix threads
+- Tool results longer than 8000 characters, from the browser or Matrix, reach the model as their
+  first 7500 characters plus a note; all parts are saved to
+  `~/llm-work/.tool-output/<id>/part-NN.txt` (`/work/...` in the `llm-sandbox` container) so the
+  model reads the rest with `read_file`, one part per call. Parts are deleted after a week.
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
 - **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`
