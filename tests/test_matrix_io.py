@@ -75,6 +75,17 @@ async def test_post_top_level_returns_event_id() -> None:
 
 
 @pytest.mark.asyncio
+async def test_matrix_send_error_reports_room_and_server_message() -> None:
+    class RejectingMatrixClient:
+        async def room_send(self, **kwargs):
+            return nio.RoomSendError("event too large", status_code="M_TOO_LARGE")
+
+    io = MatrixIO(RejectingMatrixClient(), room_id="!default:server")
+    with pytest.raises(RuntimeError, match=r"!default:server.*event too large"):
+        await io.post_top_level("first")
+
+
+@pytest.mark.asyncio
 async def test_post_in_thread_sets_m_thread_relation() -> None:
     fake = FakeMatrixClient(next_event_id="$reply:server")
     io = MatrixIO(fake, room_id="!default:server")

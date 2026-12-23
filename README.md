@@ -121,6 +121,8 @@ for Claude, and send `/help` or `/?` to list all commands.
 
 1. Start your agent inside a Zellij pane
 2. Claude: run `/rn my-session`; Codex/Gemini: the thread appears automatically
+   Codex panes started through `agent-pane` post a ready message as soon as their
+   session ID appears, so the thread is available before the first prompt.
 3. Codex: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model
 4. Type prompts in the agent; they mirror into the Matrix thread
 5. From Element X (mobile or desktop), reply in the thread — the text is typed into the agent pane (the pane briefly takes focus)
@@ -409,6 +411,8 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `matrix-codex-prestart` | Made new Codex panes create a usable Matrix thread before the first prompt and report Matrix send errors clearly. | 2026-12-23 |
+| `matrix-chatws-node-path` | Fixed the Codex launcher to expose its selected NVM Node directory to Codex when Matrix starts a pane with the service PATH. | 2026-12-23 |
 | `local-llm` | Mirrored every llama.cpp web UI chat (incl. tool calls) into Matrix threads and let Matrix replies continue them with llama-server's tools, gated by a permission file and `y`/`n` approvals from Robin only; removed the 4B/idle-unload setup; port 8080 now goes through the bot proxy (Host header passed through for llama-server's same-origin tool check). | 2026-12-21 |
 | `matrix-local-llm-debug` | Traced "❌ delivery failed: session has no pane info" in the `local-llm` thread to the session being resumed from a remote shell outside Zellij (no `ZELLIJ_*` env in its hooks); fixed `/resume` hanging on "No sessions match" by resuming registry-known Claude sessions by id from their own folder; replaced the dead notification-based AskUserQuestion mirroring with `PreToolUse`/`PostToolUse` hooks so multi-question forms can be answered from Matrix. | 2026-12-20 |
 | `local-llm-response-debug` | Traced the unanswered 09:32 Matrix reply in the `local-llm` Claude thread to a stale Zellij pane and PID; the bot acknowledged delivery without a transcript prompt. | 2026-12-20 |

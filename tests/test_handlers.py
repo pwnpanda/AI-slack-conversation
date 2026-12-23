@@ -113,6 +113,79 @@ async def test_codex_start_auto_registers(reg: Registry, sup: Supervisor) -> Non
 
 
 @pytest.mark.asyncio
+async def test_codex_prestart_creates_visible_thread_before_hook(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+    prestart = _start(sid="codex-1", pane="24", agent="codex") | {"kind": "prestart"}
+
+    await h.handle(prestart)
+
+    sess = reg.get_session("codex-1")
+    assert sess is not None
+    assert sess.matrix_thread_root == "$top.1"
+    assert sess.zellij_pane_id == "24"
+    assert len(matrix.top_level_posts) == 1
+    assert matrix.thread_posts == [("$top.1", "Codex session ready. Reply here to start.")]
+
+    await h.handle(prestart)
+    assert len(matrix.top_level_posts) == 1
+    assert len(matrix.thread_posts) == 1
+
+    await h.handle(_start(sid="codex-1", pane="24", agent="codex"))
+    sess = reg.get_session("codex-1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id) == ("main", "24")
+    assert sess.status == "active"
+    assert len(matrix.top_level_posts) == 1
+    assert len(matrix.thread_posts) == 1
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_prestart_does_not_reuse_previous_pane_thread(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    reg.upsert_session(
+        "old", "/x", "main", "24", agent="codex", matrix_room_id="!codex:server", cc_pid=99999999
+    )
+    reg.set_name("old", "codex-old")
+    reg.set_matrix_thread_root("old", "$old")
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: None)
+
+    await h.handle(_start(sid="new", pane="24", agent="codex") | {"kind": "prestart"})
+
+    sess = reg.get_session("new")
+    assert sess is not None
+    assert sess.matrix_thread_root == "$top.1"
+    assert len(matrix.top_level_posts) == 1
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_hook_before_prestart_still_creates_thread_reply(
+    reg: Registry, sup: Supervisor
+) -> None:
+    matrix = FakeMatrixIO()
+    route = CodexRoute(zellij_session="main", zellij_pane_id="24", pid=200)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
+    await h.handle(_start(sid="codex-1", pane="24", agent="codex"))
+    prestart = _start(sid="codex-1", pane="24", agent="codex") | {"kind": "prestart"}
+
+    await h.handle(prestart)
+    await h.handle(prestart)
+
+    sess = reg.get_session("codex-1")
+    assert sess is not None
+    assert sess.status == "active"
+    assert len(matrix.top_level_posts) == 1
+    assert matrix.thread_posts == [("$top.1", "Codex session ready. Reply here to start.")]
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_unroutable_codex_start_does_not_create_thread(
     reg: Registry, sup: Supervisor
 ) -> None:

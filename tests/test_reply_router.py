@@ -120,6 +120,30 @@ async def test_codex_reply_refreshes_route_from_tui_process(reg: Registry) -> No
 
 
 @pytest.mark.asyncio
+async def test_pending_codex_reply_keeps_launcher_pane(reg: Registry) -> None:
+    reg.upsert_session("s1", "/x", "ai", "24", agent="codex", matrix_room_id="!codex:server")
+    reg.set_name("s1", "codex-x")
+    reg.set_matrix_thread_root("s1", "$TOP1:server")
+    reg.set_status("s1", "pending")
+    matrix = FakeMatrix()
+    sup = Supervisor(reg=reg, matrix=matrix, actuator=_NoopActuator())
+    router = ReplyRouter(
+        reg=reg,
+        supervisor=sup,
+        matrix=matrix,
+        codex_route_resolver=lambda _sid, _cwd, _tx: None,
+    )
+
+    await router.on_reply("!codex:server", "$TOP1:server", "start", "$MSG1:server")
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert (sess.zellij_session, sess.zellij_pane_id) == ("ai", "24")
+    assert sup._workers["s1"]._queue.qsize() == 1
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_codex_reply_clears_ambiguous_route(reg: Registry) -> None:
     reg.upsert_session(
         "s1",

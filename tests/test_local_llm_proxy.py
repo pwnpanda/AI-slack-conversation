@@ -290,7 +290,7 @@ async def test_multibyte_character_split_across_chunks_arrives_intact(aiohttp_se
 
 BROWSER_HEADERS = {"Sec-Fetch-Site": "same-origin", "X-Conversation-Id": "conv-1::model"}
 PROMPT = {"role": "user", "content": "list files"}
-CALL = {
+CALL: dict[str, Any] = {
     "role": "assistant",
     "content": "",
     "tool_calls": [
@@ -330,11 +330,12 @@ class ScriptedBackend:
             return web.Response(status=reply, text="backend failed")
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
-        if reply == DROP:
+        if isinstance(reply, str) and reply == DROP:
             await response.write(_sse([{"content": "partial"}]).split(b"data: [DONE]")[0])
             assert request.transport is not None
             request.transport.close()
             return response
+        assert isinstance(reply, list)
         await response.write(_sse(reply))
         return response
 

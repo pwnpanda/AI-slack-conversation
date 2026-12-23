@@ -1,9 +1,11 @@
 from slackbot.__main__ import delete_thread_if_allowed, route_local_reply
+from slackbot.deletion import ThreadDeleter
+from slackbot.local_chat import LocalChatManager
 
 ROBIN = "@robin:x"
 
 
-class FakeLocalChat:
+class FakeLocalChat(LocalChatManager):
     def __init__(self, conversations: set[tuple[str, str]]) -> None:
         self.conversations = conversations
         self.replies: list[tuple[str, str, str, str]] = []
@@ -36,7 +38,7 @@ def test_other_threads_are_not_routed_to_local_chat() -> None:
     assert chat.replies == []
 
 
-class FakeDeleter:
+class FakeDeleter(ThreadDeleter):
     def __init__(self) -> None:
         self.started: list[tuple[str, str]] = []
 

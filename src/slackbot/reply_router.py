@@ -46,7 +46,7 @@ class ReplyRouter:
         await worker.enqueue({"kind": "matrix_reply", "text": text, "msg_ts": msg_ts})
 
     def _refresh_codex_route(self, sess: Session) -> Session:
-        if sess.agent != "codex":
+        if sess.agent != "codex" or sess.status == "pending":
             return sess
         route = self._codex_route_resolver(
             sess.cc_session_id,

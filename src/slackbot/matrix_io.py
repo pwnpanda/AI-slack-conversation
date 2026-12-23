@@ -131,11 +131,14 @@ class MatrixIO:
         content: dict[str, Any],
     ) -> Any:
         async with self._send_lock:
-            return await client.room_send(
+            response = await client.room_send(
                 room_id=room_id,
                 message_type=message_type,
                 content=content,
             )
+        if isinstance(response, ErrorResponse):
+            raise RuntimeError(f"Matrix send to {room_id} failed: {response}")
+        return response
 
     async def post_top_level(
         self, text: str, room_id: str | None = None, as_user: bool = False

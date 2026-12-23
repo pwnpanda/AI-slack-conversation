@@ -32,6 +32,8 @@ class EventHandlers:
         self._sup = supervisor
         self._matrix = matrix
         self._codex_route_resolver = codex_route_resolver
+        self._start_lock = asyncio.Lock()
+        self._prestart_announced: set[str] = set()
         # Strong refs to in-flight background edit tasks so asyncio doesn't
         # garbage-collect them mid-await (RUF006).
         self._inflight_edits: set[asyncio.Task] = set()
@@ -42,13 +44,46 @@ class EventHandlers:
         if not sid:
             log.warning("event missing session_id: %r", event)
             return
-        event = self._route_codex_event(event)
+        if kind != "prestart":
+            event = self._route_codex_event(event)
         method = getattr(self, f"_on_{kind}", None)
         if method is None:
             log.warning("no handler for kind=%s", kind)
             return
-        await method(event)
+        if kind in {"start", "prestart"}:
+            async with self._start_lock:
+                await method(event)
+        else:
+            await method(event)
         await self._sup.touch(sid)
+
+    async def _on_prestart(self, ev: dict[str, Any]) -> None:
+        sid = str(ev["session_id"])
+        if (
+            _agent(ev.get("agent")) != "codex"
+            or not ev.get("cwd")
+            or not ev.get("zellij_session")
+            or not ev.get("zellij_pane_id")
+        ):
+            log.warning("invalid Codex prestart event for %s", sid)
+            return
+        if sid in self._prestart_announced:
+            return
+        prior = self._reg.get_session(sid)
+        created_root = prior is None or prior.matrix_thread_root is None
+        if created_root:
+            await self._on_start(ev)
+        sess = self._reg.get_session(sid)
+        if sess is None or sess.matrix_thread_root is None:
+            return
+        if created_root:
+            self._reg.set_status(sid, "pending")
+        await self._matrix.post_in_thread(
+            sess.matrix_thread_root,
+            "Codex session ready. Reply here to start.",
+            room_id=sess.matrix_room_id,
+        )
+        self._prestart_announced.add(sid)
 
     def _route_codex_event(self, event: dict[str, Any]) -> dict[str, Any]:
         sid = str(event["session_id"])
@@ -61,6 +96,11 @@ class EventHandlers:
         route = self._codex_route_resolver(sid, cwd, transcript_path)
         routed = dict(event)
         if route is None:
+            if sess is not None and sess.status == "pending" and sess.zellij_pane_id:
+                routed["zellij_session"] = sess.zellij_session
+                routed["zellij_pane_id"] = sess.zellij_pane_id
+                routed["cc_pid"] = sess.cc_pid
+                return routed
             routed["zellij_session"] = None
             routed["zellij_pane_id"] = None
             routed["cc_pid"] = None
@@ -108,13 +148,15 @@ class EventHandlers:
             )
             return
 
-        recovered = self._reg.find_recoverable_session(
-            zellij_session=zellij_session,
-            zellij_pane_id=ev.get("zellij_pane_id"),
-            cwd=cwd,
-            agent=agent,
-            exclude_sid=sid,
-        )
+        recovered = None
+        if ev.get("kind") != "prestart":
+            recovered = self._reg.find_recoverable_session(
+                zellij_session=zellij_session,
+                zellij_pane_id=ev.get("zellij_pane_id"),
+                cwd=cwd,
+                agent=agent,
+                exclude_sid=sid,
+            )
         if (
             recovered
             and recovered.name
