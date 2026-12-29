@@ -25,12 +25,13 @@ log = logging.getLogger(__name__)
 # pid is a short-lived hook parent, and its SessionEnd hook reports the end.
 AGENTS_ENDED_BY_PID = ("codex", "antigravity", "pi")
 
-# Agents that must not inherit a recently ended session's thread just because
-# they start in the same pane. pi resumes with the same session id (`pi -r`),
-# which already re-binds its thread, so a new session id is a new conversation:
-# carrying the thread over folded unrelated sessions into one old thread, and a
-# rename then edited that old top-level instead of showing a new one.
-AGENTS_WITHOUT_PANE_RECOVERY = ("pi",)
+# Agents whose new session inherits the thread of a recently ended session in
+# the same pane. Claude starts a new session id on `/clear` (and on some
+# `--resume` paths) while the conversation goes on. The other agents keep their
+# session id when resumed, which already re-binds the thread, so for them a new
+# id is a new conversation: inheriting folded unrelated sessions into one old
+# thread, and a rename then edited that old top-level instead of showing a new one.
+AGENTS_WITH_PANE_RECOVERY = ("claude",)
 
 
 class EventHandlers:
@@ -167,7 +168,7 @@ class EventHandlers:
             return
 
         recovered = None
-        if ev.get("kind") != "prestart" and agent not in AGENTS_WITHOUT_PANE_RECOVERY:
+        if ev.get("kind") != "prestart" and agent in AGENTS_WITH_PANE_RECOVERY:
             recovered = self._reg.find_recoverable_session(
                 zellij_session=zellij_session,
                 zellij_pane_id=ev.get("zellij_pane_id"),

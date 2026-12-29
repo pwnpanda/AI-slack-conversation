@@ -654,17 +654,18 @@ async def test_pi_session_mirrors_hook_text_renames_and_ends(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("agent", "inherits_thread"),
-    [("claude", True), ("pi", False)],
+    [("claude", True), ("codex", False), ("gemini", False), ("antigravity", False), ("pi", False)],
 )
 async def test_new_session_in_a_dead_sessions_pane(
     reg: Registry, sup: Supervisor, agent: str, inherits_thread: bool
 ) -> None:
-    """Claude loses its /rn name on restart, so a new session in the pane of a
-    dead one takes over its thread. pi keeps its session id when resumed, so a
-    new id is a new conversation and gets its own thread; inheriting folded
-    unrelated pi sessions into one old thread."""
+    """Claude gets a new session id on /clear, so a new session in the pane of a
+    dead one takes over its thread. The other agents keep their session id when
+    resumed, so a new id is a new conversation and gets its own thread;
+    inheriting folded unrelated sessions into one old thread."""
     matrix = FakeMatrixIO()
-    h = EventHandlers(reg, sup, matrix)
+    route = CodexRoute(zellij_session="main", zellij_pane_id="31", pid=DEAD_PID)
+    h = EventHandlers(reg, sup, matrix, codex_route_resolver=lambda _sid, _cwd, _tx: route)
     await h.handle(_start(sid="old", cwd="/home/robin", pane="31", agent=agent))
     await h.handle({"kind": "name", "session_id": "old", "name": "Startup"})
     old = reg.get_session("old")
@@ -681,7 +682,7 @@ async def test_new_session_in_a_dead_sessions_pane(
         assert new.matrix_thread_root == old.matrix_thread_root
         assert matrix.top_level_posts == []
     else:
-        assert new.name == "pi-robin-new"
+        assert new.name is not None and new.name != "Startup"
         assert new.matrix_thread_root not in (None, old.matrix_thread_root)
         assert len(matrix.top_level_posts) == 1
         kept = reg.get_session("old")
