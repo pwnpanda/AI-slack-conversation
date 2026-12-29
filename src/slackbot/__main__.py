@@ -23,7 +23,7 @@ from slackbot.local_tool_policy import ToolPolicy
 from slackbot.logging_setup import configure as configure_logging
 from slackbot.matrix_commands import HELP_TEXT, MatrixCommandHandler, is_help_command
 from slackbot.matrix_io import MatrixIO, is_bridged_user_post
-from slackbot.matrix_rooms import ensure_joined, resolve_host_room
+from slackbot.matrix_rooms import belongs_to_other_host, ensure_joined, resolve_host_room
 from slackbot.registry import Registry
 from slackbot.reply_router import ReplyRouter
 from slackbot.server import make_app
@@ -265,6 +265,8 @@ async def amain() -> None:
         sd_notify.watchdog()
         if not backlog_consumed:
             return  # first-ever sync: room history, not traffic to act on
+        if belongs_to_other_host(room.room_id, default_room, cfg.room_by_hostname):
+            return
         if event.sender == client.user_id:
             return  # @ai-bot's own post echoed back by sync
         if event.event_id in delivered_event_ids:
@@ -290,6 +292,8 @@ async def amain() -> None:
         # 🗑️ on a thread's top-level message → delete the whole thread.
         sd_notify.watchdog()
         if not backlog_consumed:
+            return
+        if belongs_to_other_host(room.room_id, default_room, cfg.room_by_hostname):
             return
         if event.sender == client.user_id:
             return

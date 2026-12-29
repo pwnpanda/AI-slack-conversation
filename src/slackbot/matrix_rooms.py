@@ -83,3 +83,13 @@ async def _room_name(
         if resp.status != 200:
             return None
         return (await resp.json()).get("name")
+
+
+def belongs_to_other_host(room_id: str, own_room: str, room_by_hostname: bool) -> bool:
+    """True if an incoming event is in another host's room and must be ignored.
+
+    Every daemon logs in as the same bot account, so each one receives every
+    room's traffic. Without this check a top-level `/new` in one host's room
+    spawns a pane on every host, and `/help` or `/del` is answered once per host.
+    """
+    return room_by_hostname and room_id != own_room
