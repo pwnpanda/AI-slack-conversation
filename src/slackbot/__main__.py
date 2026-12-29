@@ -212,6 +212,7 @@ async def amain() -> None:
         zellij_session=cfg.new_pane_zellij_session,
         new_pane_command=cfg.new_pane_command,
         new_codex_pane_command=cfg.new_codex_pane_command,
+        new_agy_pane_command=cfg.new_agy_pane_command,
         new_pane_delay_seconds=cfg.new_pane_delay_seconds,
         local_chat=local_chat,
     )

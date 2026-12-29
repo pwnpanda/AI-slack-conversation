@@ -16,6 +16,12 @@ def main() -> None:
     parser.add_argument("--agent", required=True)
     parser.add_argument("--settings", required=True)
     parser.add_argument("--hooks-dir", required=True)
+    parser.add_argument(
+        "--format",
+        choices=("settings", "antigravity"),
+        default="settings",
+        help="settings: Claude/Codex/Gemini `hooks` blocks; antigravity: agy hooks.json",
+    )
     parser.add_argument("events", nargs="+")
     args = parser.parse_args()
 
@@ -31,12 +37,41 @@ def main() -> None:
         destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
 
     settings = _read_json(settings_path)
+    if args.format == "antigravity":
+        _add_antigravity_hooks(settings, hooks_dir, event_specs)
+    else:
+        _add_settings_hooks(settings, settings_path, args.agent, hooks_dir, event_specs)
+
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n")
+    print(f"Installed {args.agent} hooks into {hooks_dir}")
+    print(f"Updated {settings_path}")
+
+
+def _add_antigravity_hooks(
+    settings: dict[str, Any], hooks_dir: Path, event_specs: list[tuple[str, str, str]]
+) -> None:
+    """Antigravity's hooks.json maps a hook name to its events; owning one
+    name means a reinstall replaces our entry and leaves other hooks alone."""
+    settings["claude-slack-bot"] = {
+        event_name: [{"type": "command", "command": str(hooks_dir / script_name)}]
+        for event_name, _matcher, script_name in event_specs
+    }
+
+
+def _add_settings_hooks(
+    settings: dict[str, Any],
+    settings_path: Path,
+    agent: str,
+    hooks_dir: Path,
+    event_specs: list[tuple[str, str, str]],
+) -> None:
     hooks = settings.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise RuntimeError(f"{settings_path} has non-object hooks field")
 
     for event_name, matcher, script_name in event_specs:
-        command = f"SLACKBOT_AGENT={args.agent} {hooks_dir / script_name}"
+        command = f"SLACKBOT_AGENT={agent} {hooks_dir / script_name}"
         blocks = hooks.setdefault(event_name, [])
         if not isinstance(blocks, list):
             raise RuntimeError(f"{settings_path} hooks.{event_name} is not an array")
@@ -48,11 +83,6 @@ def main() -> None:
         if matcher:
             block["matcher"] = matcher
         hooks[event_name].append(block)
-
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n")
-    print(f"Installed {args.agent} hooks into {hooks_dir}")
-    print(f"Updated {settings_path}")
 
 
 def _parse_event(value: str) -> tuple[str, str, str]:

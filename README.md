@@ -1,6 +1,6 @@
 # claude-slack-bot
 
-Bridge between Claude Code, Codex, and Gemini CLI sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
+Bridge between Claude Code, Codex, Gemini CLI, and Antigravity CLI (`agy`) sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
 
 > **Branches:** develop on `main` and push to it directly; the daemon runs from `main`.
 > It carries the dedicated-`ai`-zellij-session behaviour (`/new` and `/resume` spawn agent
@@ -12,7 +12,7 @@ Bridge between Claude Code, Codex, and Gemini CLI sessions and Matrix: mirrors s
 
 ## What this does
 
-Registers Claude sessions with `/rn <name>`, and auto-registers Codex/Gemini sessions because those CLIs do not provide the same custom slash-command path. The bot posts a top-level message naming the session and mirrors every subsequent prompt, response, and notification into the thread beneath it. Replying in that Matrix thread types your reply into the originating Zellij pane (via `zellij action write-chars`).
+Registers Claude sessions with `/rn <name>`, and auto-registers Codex, Gemini, and Antigravity sessions because those CLIs do not provide the same custom slash-command path. The bot posts a top-level message naming the session and mirrors every subsequent prompt, response, and notification into the thread beneath it. Replying in that Matrix thread types your reply into the originating Zellij pane (via `zellij action write-chars`).
 
 ## Use cases
 
@@ -29,7 +29,7 @@ Registers Claude sessions with `/rn <name>`, and auto-registers Codex/Gemini ses
 - `jq`, `curl` (for hook scripts)
 - A self-hosted Matrix homeserver (Continuwuity recommended; Synapse works too) reachable from the daemon host
 - A Matrix bot account with an access token
-- Claude Code CLI, Codex CLI, or Gemini CLI
+- Claude Code CLI, Codex CLI, Gemini CLI, or Antigravity CLI (`agy`)
 - Optional local chat: llama.cpp `llama-server` with tools on the Windows host, see `H:\llm\README.md`;
   requires `MATRIX_USER_USER_ID` (see Usage)
 
@@ -61,10 +61,13 @@ MATRIX_ROOM_ID=!default:chat.robinlunde.com
 MATRIX_ROOM_ID_CLAUDE=!claude:chat.robinlunde.com
 MATRIX_ROOM_ID_CODEX=!codex:chat.robinlunde.com
 MATRIX_ROOM_ID_GEMINI=!gemini:chat.robinlunde.com
+MATRIX_ROOM_ID_ANTIGRAVITY=!antigravity:chat.robinlunde.com
 SLACKBOT_PORT=8787
 LOG_LEVEL=INFO
 # Optional: override the Codex executable resolved inside the `ai` Zellij session.
 # SLACKBOT_NEW_CODEX_PANE_COMMAND=/path/to/codex
+# Optional: override the Antigravity executable for /newAgy (default: agy).
+# SLACKBOT_NEW_AGY_PANE_COMMAND=/path/to/agy
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
@@ -98,15 +101,17 @@ cd "$(git rev-parse --show-toplevel)"
 bash hooks/install.sh
 bash hooks/install-codex.sh
 bash hooks/install-gemini.sh
+bash hooks/install-antigravity.sh
 ```
 
-This installs the bridge hooks for Claude, Codex, and Gemini:
+This installs the bridge hooks for Claude, Codex, Gemini, and Antigravity:
 
 - Claude: `~/.claude/settings.json`
 - Codex: `~/.codex/hooks.json`
 - Gemini: `~/.gemini/settings.json`
+- Antigravity: the `claude-slack-bot` entry in `~/.gemini/config/hooks.json`
 
-All three post the same event contract to the daemon and include an agent label.
+All four post the same event contract to the daemon and include an agent label.
 
 ### 5. Phone client
 
@@ -117,13 +122,13 @@ Install **Element X** on Android (or iOS). Log in as your human user against `ch
 Send `/newCodex my-session` as a top-level Matrix message to open a new Codex pane in the
 dedicated `ai` Zellij session. The bot types `rn my-session` after Codex starts, so the existing
 hook names the conversation without sending the control prompt to the model. Use `/new my-session`
-for Claude, and send `/help` or `/?` to list all commands.
+for Claude, `/newAgy my-session` for Antigravity, and send `/help` or `/?` to list all commands.
 
 1. Start your agent inside a Zellij pane
-2. Claude: run `/rn my-session`; Codex/Gemini: the thread appears automatically
+2. Claude: run `/rn my-session`; Codex, Gemini, and Antigravity: the thread appears automatically
    Codex panes started through `agent-pane` post a ready message as soon as their
    session ID appears, so the thread is available before the first prompt.
-3. Codex: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model
+3. Codex and Antigravity: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model
 4. Type prompts in the agent; they mirror into the Matrix thread
 5. From Element X (mobile or desktop), reply in the thread — the text is typed into the agent pane (the pane briefly takes focus)
 
@@ -288,7 +293,12 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Matrix listener via `matrix-nio` `sync_forever` (no inbound port required)
 - Top-level message per named session, thread per session lifetime (`m.thread` relations)
 - Codex/Gemini auto-registration with names like `codex-project-abcdef12`
-- Portable Codex rename prompt: `rn my-session`
+- Portable Codex and Antigravity rename prompt: `rn my-session`
+- Antigravity sessions: the `SessionStart` hook opens the thread, the `PreInvocation` hook
+  handles renames, and the transcript reader mirrors `transcript_full.jsonl` steps. Antigravity
+  has no session-end hook, so the bot ends the session when the `agy` process exits
+- Codex and Antigravity sessions end automatically when their agent process is gone
+  (checked at startup and every 5 minutes)
 - **Per-host Matrix rooms.** On startup the daemon resolves a room named after
   the machine's hostname (e.g. `Monster-Desktop`), creating and inviting you to
   it if it does not exist, and routes *all* providers there. Adding a daemon to
@@ -307,7 +317,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   an empty tombstone event remains, which only a Continuwuity server admin can
   remove.
 - Optional per-agent Matrix rooms via `MATRIX_ROOM_ID_CLAUDE`, `MATRIX_ROOM_ID_CODEX`,
-  `MATRIX_ROOM_ID_GEMINI` (only consulted when per-host routing is disabled)
+  `MATRIX_ROOM_ID_GEMINI`, `MATRIX_ROOM_ID_ANTIGRAVITY` (only consulted when per-host routing is disabled)
 - Event buffering for prompts that arrive before naming
 - Resume detection: same `session_id` → flips top-level back to 🟢
 - Name reclaim: new session adopting an existing name reuses the same thread
@@ -316,6 +326,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Claude's AskUserQuestion forms are posted to the thread by a `PreToolUse` hook (`hooks/question.sh`). Each reply answers the next question (option number, `1,3` for pick-any, or your own words, also on pick-any questions) and the bot names the next one; several answers can go in one reply, one per line or as numbers on one line. `cancel` dismisses the form. Replies are turned into the form's key presses
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
+- `/newAgy <name>` top-level command spawns an Antigravity pane and types `rn <name>` into it
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
   `claude --resume <name>` from the home folder
@@ -334,14 +345,15 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   `~/llm-work/.tool-output/<id>/part-NN.txt` (`/work/...` in the `llm-sandbox` container) so the
   model reads the rest with `read_file`, one part per call. Parts are deleted after a week.
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
-- **Dedicated `ai` zellij session for agent panes.** `/new` and `/newCodex` spawn into the
+- **Dedicated `ai` zellij session for agent panes.** `/new`, `/newCodex`, and `/newAgy` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`
   session must be running — install `systemd/zellij-ai.service`
   (`systemctl --user enable --now zellij-ai`) for the always-on path, or
   run `zellij --session ai` in any pane once and press Ctrl+q to detach.
   The bootstrap prepends `$HOME/bin` to `PATH`, so host wrappers such as
   `$HOME/bin/codex` supply the model and permission policy. Override the Codex
-  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND`. If `ai` is down when a new-pane
+  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND` and the Antigravity command with
+  `SLACKBOT_NEW_AGY_PANE_COMMAND`. If `ai` is down when a new-pane
   command fires, the bot posts a clear error pointing at the bootstrap command.
   The session name is configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`.
   Existing `ai` sessions retain their original environment; after installing an
@@ -411,6 +423,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `ai-chat` | Fixed `/delete` stalls, renamed threads on Codex `$rn`, ended stale Codex sessions, and added the Antigravity (`agy`) bridge with `/newAgy`. | 2026-12-29 |
 | `matrix-codex-prestart` | Made new Codex panes create a usable Matrix thread before the first prompt and report Matrix send errors clearly. | 2026-12-23 |
 | `matrix-chatws-node-path` | Fixed the Codex launcher to expose its selected NVM Node directory to Codex when Matrix starts a pane with the service PATH. | 2026-12-23 |
 | `local-llm` | Mirrored every llama.cpp web UI chat (incl. tool calls) into Matrix threads and let Matrix replies continue them with llama-server's tools, gated by a permission file and `y`/`n` approvals from Robin only; removed the 4B/idle-unload setup; port 8080 now goes through the bot proxy (Host header passed through for llama-server's same-origin tool check). | 2026-12-21 |

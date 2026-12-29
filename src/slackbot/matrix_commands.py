@@ -2,6 +2,7 @@
 
 `/new <name>` — spawn a fresh CC pane in zellij, type `/rn <name>` into it.
 `/newCodex <name>` — spawn a fresh Codex pane in zellij, type `rn <name>` into it.
+`/newAgy <name>` — spawn a fresh Antigravity CLI pane in zellij, type `rn <name>` into it.
 `/resume <name>` — spawn a CC pane resuming the named session (`claude --resume <name>`).
 `/help` or `/?` — list every command the bot understands (also works inside a thread).
 """
@@ -19,6 +20,7 @@ log = logging.getLogger(__name__)
 
 _NEW_PATTERN = re.compile(r"^/new\s+(\S+)\s*$")
 _NEW_CODEX_PATTERN = re.compile(r"^/newCodex\s+(\S+)\s*$")
+_NEW_AGY_PATTERN = re.compile(r"^/newAgy\s+(\S+)\s*$")
 _RESUME_PATTERN = re.compile(r"^/resume\s+(\S+)\s*$")
 _LOCAL_PATTERN = re.compile(r"^/local(?:\s+(.+))?$", re.DOTALL)
 _HELP_COMMANDS = ("/help", "/?")
@@ -28,6 +30,7 @@ HELP_TEXT = """**Commands**
 _Top-level message in the room:_
 - `/new <name>` — open a new Claude pane in the `ai` zellij session, named `<name>`
 - `/newCodex <name>` — open a new Codex pane in the `ai` zellij session, named `<name>`
+- `/newAgy <name>` — open a new Antigravity CLI pane in the `ai` zellij session, named `<name>`
 - `/resume <name>` — open a pane resuming the named Claude session
 - `/local <prompt>` — start a streamed conversation with the local model (your account only)
 - `/help` or `/?` — show this list
@@ -87,6 +90,7 @@ class MatrixCommandHandler:
         zellij_session: str,
         new_pane_command: tuple[str, ...],
         new_codex_pane_command: tuple[str, ...],
+        new_agy_pane_command: tuple[str, ...],
         new_pane_delay_seconds: float,
         local_chat: _LocalChatProto | None = None,
     ) -> None:
@@ -96,6 +100,7 @@ class MatrixCommandHandler:
         self._zellij_session = zellij_session
         self._new_pane_command = new_pane_command
         self._new_codex_pane_command = new_codex_pane_command
+        self._new_agy_pane_command = new_agy_pane_command
         self._new_pane_delay_seconds = new_pane_delay_seconds
         self._local_chat = local_chat
 
@@ -123,6 +128,18 @@ class MatrixCommandHandler:
                 command_argv=self._new_codex_pane_command,
                 initial_text=f"rn {name}",
                 command_name="new Codex",
+            )
+            return True
+        m = _NEW_AGY_PATTERN.match(stripped)
+        if m:
+            name = m.group(1)
+            await self._handle_new(
+                room_id=room_id,
+                name=name,
+                msg_ts=msg_ts,
+                command_argv=self._new_agy_pane_command,
+                initial_text=f"rn {name}",
+                command_name="new Antigravity",
             )
             return True
         m = _NEW_PATTERN.match(stripped)

@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 # Agents with no session-end hook. Their recorded pid is the agent process
 # itself, so a vanished pid means the session ended. Claude is not listed: its
 # pid is a short-lived hook parent, and its SessionEnd hook reports the end.
-AGENTS_WITHOUT_END_HOOK = ("codex",)
+AGENTS_WITHOUT_END_HOOK = ("codex", "antigravity")
 
 
 class EventHandlers:
@@ -143,7 +143,11 @@ class EventHandlers:
         # left over from the previous process would turn replies into keys.
         self._reg.clear_pending_question(sid)
         if transcript_path:
-            self._sup.attach_reader(sid, transcript_path)
+            # Antigravity fires SessionStart after writing the first prompt
+            # step. Its transcript belongs to this conversation alone, so a
+            # new session reads it from the top instead of from EOF.
+            start_offset = 0 if prior is None and agent == "antigravity" else None
+            self._sup.attach_reader(sid, transcript_path, start_offset=start_offset)
         await self._sup.get_or_create(sid)
 
         if prior and prior.name and prior.matrix_thread_root:
@@ -422,13 +426,13 @@ def _iso_now() -> str:
 
 def _agent(value: object) -> str:
     agent = str(value or "claude").lower()
-    if agent in {"claude", "codex", "gemini"}:
+    if agent in {"claude", "codex", "gemini", "antigravity"}:
         return agent
     return "claude"
 
 
 def _auto_registers(agent: str) -> bool:
-    return agent in {"codex", "gemini"}
+    return agent in {"codex", "gemini", "antigravity"}
 
 
 def _auto_name(agent: str, cwd: str, sid: str) -> str:

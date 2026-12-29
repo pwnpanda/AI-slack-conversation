@@ -98,3 +98,24 @@ def test_install_gemini_uses_gemini_events(tmp_path: Path) -> None:
         assert key in settings["hooks"]
     after_agent_command = settings["hooks"]["AfterAgent"][-1]["hooks"][0]["command"]
     assert after_agent_command.startswith("SLACKBOT_AGENT=gemini ")
+
+
+def test_install_antigravity_writes_named_hook_and_keeps_others(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    hooks_file = tmp_path / ".gemini" / "config" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    hooks_file.write_text(json.dumps({"lint": {"Stop": [{"command": "./lint.sh"}]}}))
+
+    result = _run_install(repo_root, tmp_path, "install-antigravity.sh")
+    assert result.returncode == 0, result.stderr
+    first = hooks_file.read_text()
+    _run_install(repo_root, tmp_path, "install-antigravity.sh")
+    assert hooks_file.read_text() == first
+
+    hooks = json.loads(first)
+    assert hooks["lint"] == {"Stop": [{"command": "./lint.sh"}]}
+    installed = tmp_path / ".gemini" / "hooks" / "claude-slack-bot" / "antigravity.sh"
+    assert installed.stat().st_mode & 0o111
+    bridge = hooks["claude-slack-bot"]
+    for event in ("SessionStart", "PreInvocation"):
+        assert bridge[event] == [{"type": "command", "command": str(installed)}]

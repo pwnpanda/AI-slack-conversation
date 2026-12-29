@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,9 @@ def _extract_tool_summary(content: Any) -> str:
 
 
 _FINGERPRINT_BYTES = 64
+# Antigravity wraps the typed prompt in this tag, next to metadata blocks
+# (local time, setting changes) that the user never typed.
+_USER_REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
 
 def _is_internal_hook_prompt(text: str) -> bool:
@@ -149,6 +153,8 @@ class TranscriptReader:
 
     def _record_to_event(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         rtype = rec.get("type")
+        if "step_index" in rec:
+            return _antigravity_step_to_event(rec)
         if rtype == "response_item":
             payload = rec.get("payload")
             if not isinstance(payload, dict) or payload.get("type") != "message":
@@ -192,3 +198,34 @@ class TranscriptReader:
                 event["tool_summary"] = tool_summary
             return event
         return None
+
+
+def _antigravity_step_to_event(step: dict[str, Any]) -> dict[str, Any] | None:
+    """Map an Antigravity CLI transcript step to a prompt or response event.
+
+    Only typed prompts and reply text are mirrored; tool calls show as a
+    summary on the reply, and tool-result steps are skipped.
+    """
+    content = step.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    uuid = f"step-{step.get('step_index')}"
+    if step.get("type") == "USER_INPUT" and step.get("source") == "USER_EXPLICIT":
+        match = _USER_REQUEST.search(content)
+        text = match.group(1) if match else content.strip()
+        return {"kind": "prompt", "uuid": uuid, "parentUuid": None, "text": text}
+    if step.get("type") == "PLANNER_RESPONSE":
+        event: dict[str, Any] = {
+            "kind": "response",
+            "uuid": uuid,
+            "parentUuid": None,
+            "text": content,
+        }
+        calls = step.get("tool_calls")
+        if isinstance(calls, list):
+            names = [c.get("name") for c in calls if isinstance(c, dict)]
+            summary = ", ".join(n for n in names if isinstance(n, str) and n)
+            if summary:
+                event["tool_summary"] = summary
+        return event
+    return None

@@ -191,3 +191,70 @@ def test_question_hook_ignores_other_tools(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert posted == []
+
+
+def _agy_payload(event: str, **extra) -> dict:
+    payload = {
+        "conversationId": "conv-1",
+        "rootConversationId": "conv-1",
+        "cwd": "/work",
+        "hookEventName": event,
+        "lastUserInput": "hello",
+        "transcriptPath": "/brain/conv-1/.system_generated/logs/transcript_full.jsonl",
+    }
+    payload.update(extra)
+    return payload
+
+
+def test_antigravity_session_start_posts_start_event(tmp_path: Path) -> None:
+    result, posted = _run_hook("antigravity.sh", _agy_payload("SessionStart"), tmp_path)
+
+    assert result.returncode == 0
+    assert result.stdout == "{}\n"
+    assert len(posted) == 1
+    start = posted[0]
+    assert start["kind"] == "start"
+    assert start["agent"] == "antigravity"
+    assert start["session_id"] == "conv-1"
+    assert start["cwd"] == "/work"
+    assert start["transcript_path"].endswith("transcript_full.jsonl")
+    assert isinstance(start["cc_pid"], int)
+
+
+def test_antigravity_first_invocation_posts_prompt(tmp_path: Path) -> None:
+    payload = _agy_payload("PreInvocation", invocationNum=0)
+    result, posted = _run_hook("antigravity.sh", payload, tmp_path)
+
+    assert result.returncode == 0
+    assert result.stdout == "{}\n"
+    assert [(p["kind"], p["text"]) for p in posted] == [("prompt", "hello")]
+    assert posted[0]["transcript_path"].endswith("transcript_full.jsonl")
+
+
+def test_antigravity_follow_up_invocations_post_nothing(tmp_path: Path) -> None:
+    """PreInvocation fires before every model call in a turn, not once per prompt."""
+    payload = _agy_payload("PreInvocation", invocationNum=2)
+    result, posted = _run_hook("antigravity.sh", payload, tmp_path)
+
+    assert result.stdout == "{}\n"
+    assert posted == []
+
+
+def test_antigravity_subagent_conversations_are_ignored(tmp_path: Path) -> None:
+    payload = _agy_payload("SessionStart", conversationId="child", rootConversationId="conv-1")
+    result, posted = _run_hook("antigravity.sh", payload, tmp_path)
+
+    assert result.stdout == "{}\n"
+    assert posted == []
+
+
+def test_antigravity_rename_renames_thread_and_stops_the_turn(tmp_path: Path) -> None:
+    payload = _agy_payload("PreInvocation", invocationNum=0, lastUserInput="rn house-app")
+    result, posted = _run_hook("antigravity.sh", payload, tmp_path)
+
+    assert result.returncode == 0
+    assert [(p["kind"], p["name"]) for p in posted] == [("name", "house-app")]
+    output = json.loads(result.stdout)
+    assert output["terminationBehavior"] == "terminate"
+    message = output["injectSteps"][0]["errorMessage"]["userMessage"]
+    assert message == "Renamed Matrix thread to house-app"

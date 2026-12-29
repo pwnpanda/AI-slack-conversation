@@ -64,6 +64,7 @@ def _handler(reg, matrix, actuator=None, local_chat=None):
         zellij_session="main",
         new_pane_command=("claude", "--dangerously-skip-permissions"),
         new_codex_pane_command=("codex",),
+        new_agy_pane_command=("agy",),
         new_pane_delay_seconds=0.01,
         local_chat=local_chat,
     )
@@ -358,7 +359,17 @@ async def test_help_replies_with_command_list(tmp_db_path: str, text: str) -> No
     assert len(matrix.in_thread) == 1
     root, body, room = matrix.in_thread[0]
     assert (root, room) == ("$H:server", "!x:server")
-    for command in ("/new", "/newCodex", "/resume", "/local", "/del", "/help", "/?", "🗑️"):
+    for command in (
+        "/new",
+        "/newCodex",
+        "/newAgy",
+        "/resume",
+        "/local",
+        "/del",
+        "/help",
+        "/?",
+        "🗑️",
+    ):
         assert command in body
     assert actuator.spawns == []
     reg.close()
@@ -432,4 +443,30 @@ async def test_other_commands_still_accept_any_sender(tmp_db_path: str) -> None:
 
     assert await cmd.maybe_handle("!room", "/help", "$h", sender="@eve:server") is True
     assert matrix.in_thread[-1][1] == HELP_TEXT
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_agy_spawns_pane_and_types_rn_when_name_free(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, matrix, actuator)
+
+    handled = await cmd.maybe_handle(
+        room_id="!r:server", text="/newAgy audit", msg_ts="$AGY1:server", sender=ROBIN
+    )
+
+    assert handled is True
+    assert actuator.spawns == [
+        {
+            "session": "main",
+            "command_argv": ("agy",),
+            "initial_text": "rn audit",
+            "delay_seconds": 0.01,
+            "cwd": None,
+        }
+    ]
+    assert ("$AGY1:server", "white_check_mark", "!r:server") in matrix.reactions
     reg.close()

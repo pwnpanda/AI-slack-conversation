@@ -56,6 +56,7 @@ class Config:
     new_pane_zellij_session: str = "ai"
     new_pane_command: tuple[str, ...] = ("claude", "--dangerously-skip-permissions")
     new_codex_pane_command: tuple[str, ...] = ("codex",)
+    new_agy_pane_command: tuple[str, ...] = ("agy",)
     new_pane_delay_seconds: float = 5.0
 
     def room_for_agent(self, agent: str) -> str:
@@ -143,7 +144,7 @@ def _local_llm_config() -> LocalLlmConfig:
 
 def _agent_rooms() -> dict[str, str]:
     rooms: dict[str, str] = {}
-    for agent in ("claude", "codex", "gemini"):
+    for agent in ("claude", "codex", "gemini", "antigravity"):
         room = os.environ.get(f"MATRIX_ROOM_ID_{agent.upper()}")
         if room:
             rooms[agent] = room
@@ -184,6 +185,7 @@ def _build_config() -> Config:
             "SLACKBOT_NEW_PANE_COMMAND", ("claude", "--dangerously-skip-permissions")
         ),
         new_codex_pane_command=_pane_command("SLACKBOT_NEW_CODEX_PANE_COMMAND", ("codex",)),
+        new_agy_pane_command=_pane_command("SLACKBOT_NEW_AGY_PANE_COMMAND", ("agy",)),
         new_pane_delay_seconds=float(os.environ.get("SLACKBOT_NEW_PANE_DELAY_SECONDS", "5")),
         matrix_user_user_id=os.environ.get("MATRIX_USER_USER_ID") or None,
         matrix_user_access_token=os.environ.get("MATRIX_USER_ACCESS_TOKEN") or None,

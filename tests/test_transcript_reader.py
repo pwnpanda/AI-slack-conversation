@@ -362,3 +362,48 @@ def test_reader_ignores_codex_event_message_duplicate(tmp_path: Path) -> None:
     )
     assert list(reader.drain()) == []
     reader.close()
+
+
+def test_reader_parses_antigravity_steps(tmp_path: Path) -> None:
+    """Antigravity CLI transcripts are a list of steps: the prompt sits inside
+    <USER_REQUEST> next to metadata the user never typed, and a reply step may
+    carry tool calls without text."""
+    path = tmp_path / "transcript_full.jsonl"
+    steps = [
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nfix the test\n</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
+        },
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "read_file", "args": {}}],
+        },
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "content": "file body"},
+        {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": "Fixed it.",
+            "tool_calls": [{"name": "run_command"}, {"name": "read_file"}],
+        },
+    ]
+    path.write_text("")
+    reader = TranscriptReader(path)
+    reader.open()
+    _append(path, *steps)
+    events = list(reader.drain())
+    assert events == [
+        {"kind": "prompt", "uuid": "step-0", "parentUuid": None, "text": "fix the test"},
+        {
+            "kind": "response",
+            "uuid": "step-3",
+            "parentUuid": None,
+            "text": "Fixed it.",
+            "tool_summary": "run_command, read_file",
+        },
+    ]

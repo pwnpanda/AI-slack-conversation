@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -569,3 +570,48 @@ async def test_end_dead_sessions_leaves_claude_to_its_end_hook(
     assert await handlers.end_dead_sessions() == 0
     c1 = reg.get_session("c1")
     assert c1 is not None and c1.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_antigravity_start_opens_thread_and_mirrors_the_first_prompt(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path
+) -> None:
+    """Antigravity fires SessionStart after it wrote the first prompt step, so
+    the reader must start at the top of a new session's transcript."""
+    transcript = tmp_path / "transcript_full.jsonl"
+    first_step = {
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "content": "<USER_REQUEST>\nfix the test\n</USER_REQUEST>",
+    }
+    transcript.write_text(json.dumps(first_step) + "\n")
+    h = EventHandlers(reg, sup, shared_matrix)
+
+    await h.handle(
+        _start(sid="conv-1", cwd="/home/robin/proj", agent="antigravity")
+        | {"transcript_path": str(transcript)}
+    )
+    await sup.pump_readers()
+    await asyncio.sleep(0.05)
+
+    sess = reg.get_session("conv-1")
+    assert sess is not None
+    assert sess.agent == "antigravity"
+    assert sess.name == "antigravity-proj-conv1"
+    assert shared_matrix.top_level_posts[0].startswith(
+        top_level_text("antigravity-proj-conv1", "/home/robin/proj", "active", "antigravity")[:30]
+    )
+    assert any("fix the test" in text for _root, text in shared_matrix.thread_posts)
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_end_dead_sessions_covers_antigravity(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    reg.upsert_session("conv-1", "/x", "main", "1", agent="antigravity", cc_pid=DEAD_PID)
+    handlers = EventHandlers(reg, sup, shared_matrix)
+
+    assert await handlers.end_dead_sessions() == 1
