@@ -11,6 +11,9 @@
  *   message_end          -> "response" for assistant text, "error" for a failed turn
  *   session_shutdown     -> "end" (not on /reload, which keeps the same session)
  *
+ * A sandbox that starts pi in its own pid namespace sets SLACKBOT_AGENT_PID to a
+ * process the daemon can see; the daemon uses it to notice that the session ended.
+ *
  * pi has no transcript the daemon tails, so prompts and responses carry their
  * text. Posts never throw: a stopped daemon must not break the agent.
  */
@@ -18,6 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const PORT = process.env.SLACKBOT_PORT || "8787";
 const URL = `http://127.0.0.1:${PORT}/event`;
+const AGENT_PID = Number(process.env.SLACKBOT_AGENT_PID) || process.pid;
 const RENAME = /^(?:rn|[/#!$](?:rn|rename|register))\s+(\S+)\s*$/;
 
 type Ctx = { cwd: string; sessionManager: { getSessionId(): string } };
@@ -35,7 +39,7 @@ export default function (pi: ExtensionAPI) {
       cwd: ctx.cwd,
       zellij_session: process.env.ZELLIJ_SESSION_NAME || "",
       zellij_pane_id: process.env.ZELLIJ_PANE_ID || "",
-      cc_pid: process.pid,
+      cc_pid: AGENT_PID,
       ...extra,
     };
     queue = queue.then(async () => {

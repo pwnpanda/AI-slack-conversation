@@ -19,10 +19,11 @@ from slackbot.supervisor import Supervisor
 
 log = logging.getLogger(__name__)
 
-# Agents with no session-end hook. Their recorded pid is the agent process
-# itself, so a vanished pid means the session ended. Claude is not listed: its
+# Agents whose recorded pid is the agent process itself (or the sandbox around
+# it), so a vanished pid means the session ended. Codex and Antigravity have no
+# session-end hook, and pi cannot report its end when its pane is closed. Claude is not listed: its
 # pid is a short-lived hook parent, and its SessionEnd hook reports the end.
-AGENTS_WITHOUT_END_HOOK = ("codex", "antigravity")
+AGENTS_ENDED_BY_PID = ("codex", "antigravity", "pi")
 
 
 class EventHandlers:
@@ -251,13 +252,13 @@ class EventHandlers:
         self._sup.detach_reader(sid)
 
     async def end_dead_sessions(self) -> int:
-        """End active sessions of agents without an end hook whose process is
+        """End active sessions of agents tracked by pid whose process is
         gone, so the daemon stops watching their transcripts. Returns how many
         ended. A later event from such a session marks it active again."""
         snapshot = ProcessSnapshot()
         now = time.time()
         ended = 0
-        for sess in self._reg.list_active_for_agents(AGENTS_WITHOUT_END_HOOK):
+        for sess in self._reg.list_active_for_agents(AGENTS_ENDED_BY_PID):
             if snapshot.has_ended(sess.cc_session_id, sess.cc_pid, now - sess.last_event_at):
                 await self._on_end({"session_id": sess.cc_session_id})
                 ended += 1

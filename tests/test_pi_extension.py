@@ -19,16 +19,18 @@ import pytest
 EXTENSION = Path(__file__).resolve().parent.parent / "hooks" / "pi" / "claude-slack-bot.ts"
 
 
-def _pi_bin_dir() -> str | None:
-    found = shutil.which("pi")
+def _pi_cli() -> Path | None:
+    # Where pi-box is installed, `pi` is sandboxed and cannot load an extension
+    # from here; `piraw` is the plain CLI.
+    found = shutil.which("piraw") or shutil.which("pi")
     if found:
-        return str(Path(found).parent)
+        return Path(found)
     candidates = sorted(glob.glob(str(Path.home() / ".nvm/versions/node/v*/bin/pi")))
-    return str(Path(candidates[-1]).parent) if candidates else None
+    return Path(candidates[-1]) if candidates else None
 
 
-PI_BIN_DIR = _pi_bin_dir()
-pytestmark = pytest.mark.skipif(PI_BIN_DIR is None, reason="pi CLI not installed")
+PI_CLI = _pi_cli()
+pytestmark = pytest.mark.skipif(PI_CLI is None, reason="pi CLI not installed")
 
 
 @pytest.fixture
@@ -51,16 +53,20 @@ def daemon() -> Iterator[tuple[int, list[dict]]]:
     server.shutdown()
 
 
-def _run_pi(port: int, *args: str, cwd: Path) -> subprocess.CompletedProcess:
+def _run_pi(
+    port: int, *args: str, cwd: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    assert PI_CLI is not None
     env = {
         "HOME": os.environ["HOME"],
-        "PATH": f"{PI_BIN_DIR}:/usr/bin:/bin",
+        "PATH": f"{PI_CLI.parent}:/usr/bin:/bin",
         "SLACKBOT_PORT": str(port),
         "ZELLIJ_SESSION_NAME": "ai",
         "ZELLIJ_PANE_ID": "42",
+        **(extra_env or {}),
     }
     return subprocess.run(
-        ["pi", "-ne", "-e", str(EXTENSION), "--offline", "--no-session", *args],
+        [str(PI_CLI), "-ne", "-e", str(EXTENSION), "--offline", "--no-session", *args],
         env=env,
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -110,6 +116,17 @@ def test_rename_without_arguments_keeps_the_current_name(
     assert "Extension error" not in result.stderr
     assert [e["kind"] for e in received] == ["start", "name", "end"]
     assert received[1]["name"] == "preset"
+
+
+def test_sandbox_can_name_the_process_to_watch(
+    daemon: tuple[int, list[dict]], tmp_path: Path
+) -> None:
+    port, received = daemon
+
+    result = _run_pi(port, "-p", "rn boxed", cwd=tmp_path, extra_env={"SLACKBOT_AGENT_PID": "4242"})
+
+    assert result.returncode == 0, result.stderr
+    assert {e["cc_pid"] for e in received} == {4242}
 
 
 def test_pi_runs_normally_when_the_daemon_is_down(tmp_path: Path) -> None:

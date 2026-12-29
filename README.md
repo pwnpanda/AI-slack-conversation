@@ -71,6 +71,8 @@ LOG_LEVEL=INFO
 # SLACKBOT_NEW_AGY_PANE_COMMAND=/path/to/agy
 # pi is a Node CLI under nvm, which the service PATH lacks; bin/nvm-run finds it.
 SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/share/claude-slack-bot/app/bin/nvm-run pi"
+# With pi-box (~/git/priv/pi-box), `pi` is the sandboxed launcher and finds Node itself:
+# SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/bin/pi"
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
@@ -302,7 +304,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - Antigravity sessions: the `SessionStart` hook opens the thread, the `PreInvocation` hook
   handles renames, and the transcript reader mirrors `transcript_full.jsonl` steps. Antigravity
   has no session-end hook, so the bot ends the session when the `agy` process exits
-- Codex and Antigravity sessions end automatically when their agent process is gone
+- Codex, Antigravity, and pi sessions end automatically when their agent process is gone
   (checked at startup and every 5 minutes)
 - **Per-host Matrix rooms.** On startup the daemon resolves a room named after
   the machine's hostname (e.g. `Monster-Desktop`), creating and inviting you to
@@ -339,6 +341,8 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - pi sessions: the bridge is a pi extension (`hooks/pi/claude-slack-bot.ts`). It sends prompt
   and response text in its events (pi has no transcript the daemon tails), intercepts `rn NAME`
   in pi's `input` event, renames on pi's `/name` or `/rename`, and reports the session end itself
+  (a sandbox with its own pid namespace, such as pi-box, sets `SLACKBOT_AGENT_PID` to a process
+  the daemon can see)
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
   `claude --resume <name>` from the home folder
@@ -435,6 +439,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `pi-local-qwen` | Made the pi bridge work from the pi-box sandbox: `SLACKBOT_AGENT_PID` for the session's process, and `/newPi` starts the sandboxed `pi`. | 2026-12-29 |
 | `pi-airesume-support` | Integrated Pi native resume into airesume in /home/robin/git/priv/claude-session-organizer and added the /rename alias to the Pi bridge. | 2026-12-29 |
 | `ai-chatbot` | Added the pi coding agent bridge: a pi extension, `/newPi`, and `bin/nvm-run` for nvm CLIs started from the service. | 2026-12-29 |
 | `ai-chatbot` | Deployed the Antigravity (`agy`) bridge on Monster-Desktop and verified it end to end; made each daemon ignore other hosts' rooms so commands no longer run on every host. | 2026-12-29 |

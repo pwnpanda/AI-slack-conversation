@@ -607,11 +607,12 @@ async def test_antigravity_start_opens_thread_and_mirrors_the_first_prompt(
 
 
 @pytest.mark.asyncio
-async def test_end_dead_sessions_covers_antigravity(
-    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path, monkeypatch
+@pytest.mark.parametrize("agent", ["antigravity", "pi"])
+async def test_end_dead_sessions_covers_other_agents_tracked_by_pid(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path, monkeypatch, agent: str
 ) -> None:
     monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
-    reg.upsert_session("conv-1", "/x", "main", "1", agent="antigravity", cc_pid=DEAD_PID)
+    reg.upsert_session("conv-1", "/x", "main", "1", agent=agent, cc_pid=DEAD_PID)
     handlers = EventHandlers(reg, sup, shared_matrix)
 
     assert await handlers.end_dead_sessions() == 1
