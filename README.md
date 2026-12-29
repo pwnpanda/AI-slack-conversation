@@ -306,6 +306,8 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   leaves the others untouched, which is what keeps work and private separate.
   Disable with `SLACKBOT_ROOM_BY_HOSTNAME=0`; override the name with
   `SLACKBOT_HOSTNAME`.
+  Each daemon only acts on its own room: they all log in as the same bot account,
+  so without this a `/new` typed in one host's room would spawn a pane on every host.
 - Top-level session labels read `Provider: topic · cwd`, e.g.
   `🟢 Claude: ftp · /home/robin/git/priv/ftp`
 - **Thread deletion.** React 🗑️ on a thread's top-level message, or reply `/del`
@@ -423,6 +425,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `ai-chatbot` | Deployed the Antigravity (`agy`) bridge on Monster-Desktop and verified it end to end; made each daemon ignore other hosts' rooms so commands no longer run on every host. | 2026-12-29 |
 | `ai-chat` | Fixed `/delete` stalls, renamed threads on Codex `$rn`, ended stale Codex sessions, and added the Antigravity (`agy`) bridge with `/newAgy`. | 2026-12-29 |
 | `matrix-codex-prestart` | Made new Codex panes create a usable Matrix thread before the first prompt and report Matrix send errors clearly. | 2026-12-23 |
 | `matrix-chatws-node-path` | Fixed the Codex launcher to expose its selected NVM Node directory to Codex when Matrix starts a pane with the service PATH. | 2026-12-23 |
