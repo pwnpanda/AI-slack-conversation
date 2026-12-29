@@ -61,6 +61,7 @@ def test_load_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.local_llm.web_proxy_port == 9321
     assert cfg.new_codex_pane_command == ("codex",)
     assert cfg.new_agy_pane_command == ("agy",)
+    assert cfg.new_pi_pane_command == ("pi",)
 
 
 def test_load_config_overrides_codex_pane_command(

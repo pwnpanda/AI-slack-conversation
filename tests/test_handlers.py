@@ -615,3 +615,36 @@ async def test_end_dead_sessions_covers_antigravity(
     handlers = EventHandlers(reg, sup, shared_matrix)
 
     assert await handlers.end_dead_sessions() == 1
+
+
+@pytest.mark.asyncio
+async def test_pi_session_mirrors_hook_text_renames_and_ends(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO
+) -> None:
+    """pi has no transcript to tail: its extension sends prompt and response
+    text in the events, renames through "name", and reports its own end."""
+    h = EventHandlers(reg, sup, shared_matrix)
+
+    await h.handle(_start(sid="pi-1", cwd="/home/robin/proj", agent="pi"))
+    sess = reg.get_session("pi-1")
+    assert sess is not None and sess.matrix_thread_root is not None
+    assert sess.agent == "pi"
+    assert shared_matrix.top_level_posts[0].startswith("🟢 Pi: pi-proj-")
+
+    await h.handle({"kind": "prompt", "session_id": "pi-1", "text": "hi"})
+    await h.handle({"kind": "response", "session_id": "pi-1", "text": "hello back"})
+    await asyncio.sleep(0.05)
+    root = sess.matrix_thread_root
+    assert (root, "[Pi] 👤 hi") in shared_matrix.thread_posts
+    assert (root, "[Pi] 🤖 hello back") in shared_matrix.thread_posts
+
+    await h.handle({"kind": "name", "session_id": "pi-1", "name": "audit"})
+    renamed = reg.get_session("pi-1")
+    assert renamed is not None and renamed.name == "audit"
+    assert shared_matrix.edits[-1][1].startswith("🟢 Pi: audit")
+
+    await h.handle({"kind": "end", "session_id": "pi-1"})
+    ended = reg.get_session("pi-1")
+    assert ended is not None and ended.status == "ended"
+    assert "(ended)" in shared_matrix.edits[-1][1]
+    await sup.shutdown()

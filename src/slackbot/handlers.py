@@ -426,13 +426,13 @@ def _iso_now() -> str:
 
 def _agent(value: object) -> str:
     agent = str(value or "claude").lower()
-    if agent in {"claude", "codex", "gemini", "antigravity"}:
+    if agent in {"claude", "codex", "gemini", "antigravity", "pi"}:
         return agent
     return "claude"
 
 
 def _auto_registers(agent: str) -> bool:
-    return agent in {"codex", "gemini", "antigravity"}
+    return agent in {"codex", "gemini", "antigravity", "pi"}
 
 
 def _auto_name(agent: str, cwd: str, sid: str) -> str:

@@ -23,6 +23,7 @@ def agent_label(agent: str | None) -> str:
         "codex": "Codex",
         "gemini": "Gemini",
         "antigravity": "Antigravity",
+        "pi": "Pi",
         "local": "Local",
     }
     return labels.get((agent or "claude").lower(), "Claude")

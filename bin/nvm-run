@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run a CLI installed globally under nvm, from a process whose PATH has no
+# nvm Node (the systemd service, and the panes it spawns).
+#   nvm-run pi --name audit
+# Picks the newest nvm Node that has the command and puts that Node first on
+# PATH, since npm CLIs start with `#!/usr/bin/env node`.
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: nvm-run <command> [args...]" >&2
+  exit 2
+fi
+cmd="$1"
+shift
+
+node_bin=""
+for dir in $(printf '%s\n' "${NVM_DIR:-$HOME/.nvm}"/versions/node/v*/bin | sort -V); do
+  if [ -x "$dir/$cmd" ]; then
+    node_bin="$dir"
+  fi
+done
+if [ -z "$node_bin" ]; then
+  echo "nvm-run: '$cmd' is not installed under any nvm Node in ${NVM_DIR:-$HOME/.nvm}" >&2
+  exit 127
+fi
+
+export PATH="$node_bin:$PATH"
+exec "$node_bin/$cmd" "$@"

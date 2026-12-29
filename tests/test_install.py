@@ -119,3 +119,19 @@ def test_install_antigravity_writes_named_hook_and_keeps_others(tmp_path: Path) 
     bridge = hooks["claude-slack-bot"]
     for event in ("SessionStart", "PreInvocation"):
         assert bridge[event] == [{"type": "command", "command": str(installed)}]
+
+
+def test_install_pi_copies_the_extension_and_is_idempotent(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    extensions = tmp_path / ".pi" / "agent" / "extensions"
+    extensions.mkdir(parents=True)
+    (extensions / "local-qwen.ts").write_text("// user's own extension\n")
+
+    first = _run_install(repo_root, tmp_path, "install-pi.sh")
+    second = _run_install(repo_root, tmp_path, "install-pi.sh")
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    installed = extensions / "claude-slack-bot.ts"
+    assert installed.read_text() == (repo_root / "hooks" / "pi" / "claude-slack-bot.ts").read_text()
+    assert (extensions / "local-qwen.ts").read_text() == "// user's own extension\n"

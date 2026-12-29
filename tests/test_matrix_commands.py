@@ -65,6 +65,7 @@ def _handler(reg, matrix, actuator=None, local_chat=None):
         new_pane_command=("claude", "--dangerously-skip-permissions"),
         new_codex_pane_command=("codex",),
         new_agy_pane_command=("agy",),
+        new_pi_pane_command=("pi",),
         new_pane_delay_seconds=0.01,
         local_chat=local_chat,
     )
@@ -469,4 +470,48 @@ async def test_new_agy_spawns_pane_and_types_rn_when_name_free(tmp_db_path: str)
         }
     ]
     assert ("$AGY1:server", "white_check_mark", "!r:server") in matrix.reactions
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_pi_starts_pi_with_its_name_flag_and_types_nothing(tmp_db_path: str) -> None:
+    """pi takes the name as a flag, so nothing is typed into whatever pane has focus."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, matrix, actuator)
+
+    handled = await cmd.maybe_handle(
+        room_id="!r:server", text="/newPi audit", msg_ts="$PI1:server", sender=ROBIN
+    )
+
+    assert handled is True
+    assert actuator.spawns == [
+        {
+            "session": "main",
+            "command_argv": ("pi", "--name", "audit"),
+            "initial_text": "",
+            "delay_seconds": 0.01,
+            "cwd": None,
+        }
+    ]
+    assert ("$PI1:server", "white_check_mark", "!r:server") in matrix.reactions
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_new_pi_refuses_a_name_already_in_use(tmp_db_path: str) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    reg.upsert_session("s1", "/x", "ai", "1", agent="pi", matrix_room_id="!r:server")
+    reg.set_name("s1", "audit")
+    matrix = _FakeMatrix()
+    actuator = _FakeActuator()
+    cmd = _handler(reg, matrix, actuator)
+
+    await cmd.maybe_handle(room_id="!r:server", text="/newPi audit", msg_ts="$PI2", sender=ROBIN)
+
+    assert actuator.spawns == []
+    assert ("$PI2", "x", "!r:server") in matrix.reactions
     reg.close()

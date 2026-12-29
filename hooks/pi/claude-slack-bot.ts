@@ -1,0 +1,95 @@
+/**
+ * Bridge extension for the pi coding agent: mirrors the session into Matrix
+ * through the claude-slack-bot daemon (http://127.0.0.1:$SLACKBOT_PORT/event).
+ *
+ *   session_start        -> "start", then "name" when the session already has one
+ *                           (`pi --name X`, or a resumed named session)
+ *   input                -> "prompt"; `rn NAME` renames the session instead and
+ *                           never reaches the model
+ *   session_info_changed -> "name" (`/name X`, or the `rn` above)
+ *   message_end          -> "response" for assistant text, "error" for a failed turn
+ *   session_shutdown     -> "end" (not on /reload, which keeps the same session)
+ *
+ * pi has no transcript the daemon tails, so prompts and responses carry their
+ * text. Posts never throw: a stopped daemon must not break the agent.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const PORT = process.env.SLACKBOT_PORT || "8787";
+const URL = `http://127.0.0.1:${PORT}/event`;
+const RENAME = /^(?:rn|[/#!$](?:rn|rename|register))\s+(\S+)\s*$/;
+
+type Ctx = { cwd: string; sessionManager: { getSessionId(): string } };
+
+export default function (pi: ExtensionAPI) {
+  // Posts are chained so the daemon sees prompt, response and end in order.
+  let queue: Promise<boolean> = Promise.resolve(true);
+
+  function post(kind: string, ctx: Ctx, extra: Record<string, unknown> = {}): Promise<boolean> {
+    const event = {
+      v: 1,
+      kind,
+      agent: "pi",
+      session_id: ctx.sessionManager.getSessionId(),
+      cwd: ctx.cwd,
+      zellij_session: process.env.ZELLIJ_SESSION_NAME || "",
+      zellij_pane_id: process.env.ZELLIJ_PANE_ID || "",
+      cc_pid: process.pid,
+      ...extra,
+    };
+    queue = queue.then(async () => {
+      try {
+        const res = await fetch(URL, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(event),
+          signal: AbortSignal.timeout(2000),
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    });
+    return queue;
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    await post("start", ctx, { resumed: false });
+    const name = pi.getSessionName();
+    if (name) await post("name", ctx, { name });
+  });
+
+  pi.on("session_info_changed", async (event, ctx) => {
+    if (event.name) await post("name", ctx, { name: event.name });
+  });
+
+  pi.on("input", async (event, ctx) => {
+    const rename = RENAME.exec(event.text.trim());
+    if (rename) {
+      // Fires session_info_changed, which posts the name.
+      pi.setSessionName(rename[1]);
+      if (ctx.hasUI) ctx.ui.notify(`Renamed Matrix thread to ${rename[1]}`, "info");
+      return { action: "handled" };
+    }
+    if (event.text.trim()) void post("prompt", ctx, { text: event.text });
+    return { action: "continue" };
+  });
+
+  pi.on("message_end", async (event, ctx) => {
+    const message = event.message;
+    if (message.role !== "assistant") return;
+    const text = message.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim();
+    if (text) void post("response", ctx, { text });
+    if (message.stopReason === "error" && message.errorMessage) {
+      void post("error", ctx, { text: message.errorMessage });
+    }
+  });
+
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "reload") await post("end", ctx);
+  });
+}

@@ -213,6 +213,7 @@ async def amain() -> None:
         new_pane_command=cfg.new_pane_command,
         new_codex_pane_command=cfg.new_codex_pane_command,
         new_agy_pane_command=cfg.new_agy_pane_command,
+        new_pi_pane_command=cfg.new_pi_pane_command,
         new_pane_delay_seconds=cfg.new_pane_delay_seconds,
         local_chat=local_chat,
     )

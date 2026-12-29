@@ -1,6 +1,6 @@
 # claude-slack-bot
 
-Bridge between Claude Code, Codex, Gemini CLI, and Antigravity CLI (`agy`) sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
+Bridge between Claude Code, Codex, Gemini CLI, Antigravity CLI (`agy`), and pi coding agent sessions and Matrix: mirrors selected agent sessions into Matrix threads, and types your Matrix replies back into the originating Zellij pane.
 
 > **Branches:** develop on `main` and push to it directly; the daemon runs from `main`.
 > It carries the dedicated-`ai`-zellij-session behaviour (`/new` and `/resume` spawn agent
@@ -12,7 +12,7 @@ Bridge between Claude Code, Codex, Gemini CLI, and Antigravity CLI (`agy`) sessi
 
 ## What this does
 
-Registers Claude sessions with `/rn <name>`, and auto-registers Codex, Gemini, and Antigravity sessions because those CLIs do not provide the same custom slash-command path. The bot posts a top-level message naming the session and mirrors every subsequent prompt, response, and notification into the thread beneath it. Replying in that Matrix thread types your reply into the originating Zellij pane (via `zellij action write-chars`).
+Registers Claude sessions with `/rn <name>`, and auto-registers Codex, Gemini, Antigravity, and pi sessions because those CLIs do not provide the same custom slash-command path. The bot posts a top-level message naming the session and mirrors every subsequent prompt, response, and notification into the thread beneath it. Replying in that Matrix thread types your reply into the originating Zellij pane (via `zellij action write-chars`).
 
 ## Use cases
 
@@ -29,7 +29,8 @@ Registers Claude sessions with `/rn <name>`, and auto-registers Codex, Gemini, a
 - `jq`, `curl` (for hook scripts)
 - A self-hosted Matrix homeserver (Continuwuity recommended; Synapse works too) reachable from the daemon host
 - A Matrix bot account with an access token
-- Claude Code CLI, Codex CLI, Gemini CLI, or Antigravity CLI (`agy`)
+- Claude Code CLI, Codex CLI, Gemini CLI, Antigravity CLI (`agy`), or the pi coding agent
+  (`@earendil-works/pi-coding-agent`, installed under nvm Node)
 - Optional local chat: llama.cpp `llama-server` with tools on the Windows host, see `H:\llm\README.md`;
   requires `MATRIX_USER_USER_ID` (see Usage)
 
@@ -68,6 +69,8 @@ LOG_LEVEL=INFO
 # SLACKBOT_NEW_CODEX_PANE_COMMAND=/path/to/codex
 # Optional: override the Antigravity executable for /newAgy (default: agy).
 # SLACKBOT_NEW_AGY_PANE_COMMAND=/path/to/agy
+# pi is a Node CLI under nvm, which the service PATH lacks; bin/nvm-run finds it.
+SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/share/claude-slack-bot/app/bin/nvm-run pi"
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
@@ -102,16 +105,18 @@ bash hooks/install.sh
 bash hooks/install-codex.sh
 bash hooks/install-gemini.sh
 bash hooks/install-antigravity.sh
+bash hooks/install-pi.sh
 ```
 
-This installs the bridge hooks for Claude, Codex, Gemini, and Antigravity:
+This installs the bridge hooks for Claude, Codex, Gemini, Antigravity, and pi:
 
 - Claude: `~/.claude/settings.json`
 - Codex: `~/.codex/hooks.json`
 - Gemini: `~/.gemini/settings.json`
 - Antigravity: the `claude-slack-bot` entry in `~/.gemini/config/hooks.json`
+- pi: the extension `~/.pi/agent/extensions/claude-slack-bot.ts` (running pi sessions load it after `/reload`)
 
-All four post the same event contract to the daemon and include an agent label.
+All five post the same event contract to the daemon and include an agent label.
 
 ### 5. Phone client
 
@@ -122,13 +127,13 @@ Install **Element X** on Android (or iOS). Log in as your human user against `ch
 Send `/newCodex my-session` as a top-level Matrix message to open a new Codex pane in the
 dedicated `ai` Zellij session. The bot types `rn my-session` after Codex starts, so the existing
 hook names the conversation without sending the control prompt to the model. Use `/new my-session`
-for Claude, `/newAgy my-session` for Antigravity, and send `/help` or `/?` to list all commands.
+for Claude, `/newAgy my-session` for Antigravity, `/newPi my-session` for pi, and send `/help` or `/?` to list all commands.
 
 1. Start your agent inside a Zellij pane
-2. Claude: run `/rn my-session`; Codex, Gemini, and Antigravity: the thread appears automatically
+2. Claude: run `/rn my-session`; Codex, Gemini, Antigravity, and pi: the thread appears automatically
    Codex panes started through `agent-pane` post a ready message as soon as their
    session ID appears, so the thread is available before the first prompt.
-3. Codex and Antigravity: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model
+3. Codex, Antigravity, and pi: optionally rename the thread with `rn my-session`; the hook blocks that control prompt from reaching the model. In pi, `/name my-session` renames the thread too
 4. Type prompts in the agent; they mirror into the Matrix thread
 5. From Element X (mobile or desktop), reply in the thread — the text is typed into the agent pane (the pane briefly takes focus)
 
@@ -329,6 +334,11 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
 - `/new <name>` top-level command spawns a new CC pane and types `/rn <name>` into it
 - `/newCodex <name>` top-level command spawns a Codex pane and types `rn <name>` into it
 - `/newAgy <name>` top-level command spawns an Antigravity pane and types `rn <name>` into it
+- `/newPi <name>` top-level command spawns a pi pane started as `pi --name <name>`; nothing is
+  typed into the pane, so it cannot mix with keystrokes in whichever pane has focus
+- pi sessions: the bridge is a pi extension (`hooks/pi/claude-slack-bot.ts`). It sends prompt
+  and response text in its events (pi has no transcript the daemon tails), intercepts `rn NAME`
+  in pi's `input` event, renames on pi's `/name`, and reports the session end itself
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
   `claude --resume <name>` from the home folder
@@ -347,15 +357,15 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   `~/llm-work/.tool-output/<id>/part-NN.txt` (`/work/...` in the `llm-sandbox` container) so the
   model reads the rest with `read_file`, one part per call. Parts are deleted after a week.
 - `/help` or `/?` lists every bot command — top-level, or inside a thread (where it is answered in the thread instead of being typed into the pane)
-- **Dedicated `ai` zellij session for agent panes.** `/new`, `/newCodex`, and `/newAgy` spawn into the
+- **Dedicated `ai` zellij session for agent panes.** `/new`, `/newCodex`, `/newAgy`, and `/newPi` spawn into the
   `ai` session by default, never touching your `main` workspace. The `ai`
   session must be running — install `systemd/zellij-ai.service`
   (`systemctl --user enable --now zellij-ai`) for the always-on path, or
   run `zellij --session ai` in any pane once and press Ctrl+q to detach.
   The bootstrap prepends `$HOME/bin` to `PATH`, so host wrappers such as
   `$HOME/bin/codex` supply the model and permission policy. Override the Codex
-  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND` and the Antigravity command with
-  `SLACKBOT_NEW_AGY_PANE_COMMAND`. If `ai` is down when a new-pane
+  command with `SLACKBOT_NEW_CODEX_PANE_COMMAND`, the Antigravity command with
+  `SLACKBOT_NEW_AGY_PANE_COMMAND`, and the pi command with `SLACKBOT_NEW_PI_PANE_COMMAND`. If `ai` is down when a new-pane
   command fires, the bot posts a clear error pointing at the bootstrap command.
   The session name is configurable via `SLACKBOT_NEW_PANE_ZELLIJ_SESSION`.
   Existing `ai` sessions retain their original environment; after installing an
@@ -425,6 +435,8 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
+| `pi-airesume-support` | Verified Pi native resume and integrated it into airesume in /home/robin/git/priv/claude-session-organizer. | 2026-12-29 |
+| `ai-chatbot` | Added the pi coding agent bridge: a pi extension, `/newPi`, and `bin/nvm-run` for nvm CLIs started from the service. | 2026-12-29 |
 | `ai-chatbot` | Deployed the Antigravity (`agy`) bridge on Monster-Desktop and verified it end to end; made each daemon ignore other hosts' rooms so commands no longer run on every host. | 2026-12-29 |
 | `ai-chat` | Fixed `/delete` stalls, renamed threads on Codex `$rn`, ended stale Codex sessions, and added the Antigravity (`agy`) bridge with `/newAgy`. | 2026-12-29 |
 | `matrix-codex-prestart` | Made new Codex panes create a usable Matrix thread before the first prompt and report Matrix send errors clearly. | 2026-12-23 |
