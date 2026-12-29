@@ -1,4 +1,4 @@
-from slackbot.events import format_event, parse_rn_command, top_level_text
+from slackbot.events import format_event, top_level_text
 
 
 def test_top_level_text_active() -> None:
@@ -106,23 +106,6 @@ def test_format_unknown_kind_returns_repr() -> None:
     out = format_event("weird", {"x": 1, "agent": "codex"})
     assert out.startswith("[Codex] ")
     assert "weird" in out
-
-
-def test_parse_rn_command_match() -> None:
-    assert parse_rn_command("/rn slackbot-claude") == "slackbot-claude"
-    assert parse_rn_command("/rn  my-name") == "my-name"
-    assert parse_rn_command("/rename my-name") == "my-name"
-    assert parse_rn_command("rn codex-name") == "codex-name"
-    assert parse_rn_command("#rn gemini-name") == "gemini-name"
-    assert parse_rn_command("!register session-name") == "session-name"
-
-
-def test_parse_rn_command_no_match() -> None:
-    assert parse_rn_command("regular prompt") is None
-    assert parse_rn_command("/rnx not-a-name") is None
-    assert parse_rn_command("/rn") is None
-    assert parse_rn_command("rename natural-language-prompt") is None
-    assert parse_rn_command("register natural-language-prompt") is None
 
 
 def test_long_multiline_response_is_not_truncated() -> None:

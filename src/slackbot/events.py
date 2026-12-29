@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
-
-_RN_PATTERN = re.compile(r"^(?:(?:[/#!](?:rn|rename|register))|rn)\s+(\S+)\s*$")
 
 # Matrix events have a hard size ceiling (max_request_size, server-side
 # typically 64 KiB). We leave headroom for the JSON envelope, m.relates_to
@@ -123,9 +120,3 @@ def chunk_for_matrix(text: str, limit: int = _CHUNK_AT) -> list[str]:
         chunks.append(remaining)
     total = len(chunks)
     return [c if i == 0 else f"…(part {i + 1}/{total})\n{c}" for i, c in enumerate(chunks)]
-
-
-def parse_rn_command(prompt_text: str) -> str | None:
-    """Return the name argument if `prompt_text` is a rename command."""
-    m = _RN_PATTERN.match(prompt_text.strip())
-    return m.group(1) if m else None
