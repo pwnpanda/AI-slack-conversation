@@ -18,6 +18,9 @@ from pathlib import Path
 
 # Indirected so tests can substitute a tmp dir.
 _PROC = Path("/proc")
+# Rows from before the hooks recorded a pid have nothing to probe; once no
+# process names them and they have been quiet this long, they are done.
+_NO_PID_QUIET_SECONDS = 24 * 3600
 
 
 def _iter_cmdlines() -> list[list[bytes]]:
@@ -92,3 +95,23 @@ def session_is_alive(
     if cc_pid is not None and cc_pid > 0:
         return pid_is_alive(cc_pid)
     return True
+
+
+class ProcessSnapshot:
+    """Running processes read from /proc once, to check many sessions cheaply."""
+
+    def __init__(self) -> None:
+        self._argvs = _iter_cmdlines()
+
+    def has_ended(self, cc_session_id: str, cc_pid: int | None, idle_seconds: float) -> bool:
+        """Return True when no process for the session runs any more.
+
+        A process that names the session id in its argv (such as
+        `codex resume <id>`) keeps it alive whatever pid was recorded.
+        """
+        needle = cc_session_id.encode("utf-8", errors="ignore")
+        if any(needle in argv for argv in self._argvs):
+            return False
+        if cc_pid is not None and cc_pid > 0:
+            return not pid_is_alive(cc_pid)
+        return idle_seconds >= _NO_PID_QUIET_SECONDS

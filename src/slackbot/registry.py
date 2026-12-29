@@ -6,6 +6,7 @@ import logging
 import sqlite3
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -221,6 +222,19 @@ class Registry:
         rows = (
             self._c()
             .execute("SELECT * FROM sessions WHERE matrix_thread_root IS NOT NULL")
+            .fetchall()
+        )
+        return [_row_to_session(r) for r in rows]
+
+    def list_active_for_agents(self, agents: Collection[str]) -> list[Session]:
+        """Return active sessions whose agent is one of *agents*."""
+        marks = ",".join("?" for _ in agents)
+        rows = (
+            self._c()
+            .execute(
+                f"SELECT * FROM sessions WHERE status='active' AND agent IN ({marks})",
+                tuple(agents),
+            )
             .fetchall()
         )
         return [_row_to_session(r) for r in rows]

@@ -34,6 +34,7 @@ log = logging.getLogger("slackbot.main")
 
 _READER_POLL_INTERVAL = 0.5
 _REAPER_INTERVAL = 30.0
+_DEAD_SESSION_SWEEP_INTERVAL = 300.0
 _WATCHDOG_INTERVAL = 60.0
 # Reacting with 🗑️ on a thread's top-level deletes the thread. Accept both
 # the emoji-presentation (VS16) and plain codepoint forms clients may send.
@@ -58,6 +59,15 @@ async def reaper(supervisor: Supervisor) -> None:
         except Exception:
             log.exception("reaper iteration failed")
         await asyncio.sleep(_REAPER_INTERVAL)
+
+
+async def dead_session_sweeper(handlers: EventHandlers) -> None:
+    while True:
+        await asyncio.sleep(_DEAD_SESSION_SWEEP_INTERVAL)
+        try:
+            await handlers.end_dead_sessions()
+        except Exception:
+            log.exception("dead-session sweep failed")
 
 
 async def watchdog_heartbeat() -> None:
@@ -335,6 +345,13 @@ async def amain() -> None:
             cfg.local_llm.web_proxy_port,
         )
 
+    # End sessions whose agent exited while no end hook fired, so the loop
+    # below does not re-attach readers for them.
+    try:
+        await handlers.end_dead_sessions()
+    except Exception:
+        log.exception("dead-session sweep failed at startup")
+
     # Re-attach transcript readers for sessions that the previous daemon instance
     # was already watching. Without this, a daemon restart would leave existing CC
     # sessions un-mirrored until they fire SessionStart again (which only happens
@@ -366,6 +383,7 @@ async def amain() -> None:
     tasks.append(asyncio.create_task(client.sync_forever(timeout=30000, full_state=False)))
     tasks.append(asyncio.create_task(reader_pump(supervisor)))
     tasks.append(asyncio.create_task(reaper(supervisor)))
+    tasks.append(asyncio.create_task(dead_session_sweeper(handlers)))
     tasks.append(asyncio.create_task(watchdog_heartbeat()))
 
     try:

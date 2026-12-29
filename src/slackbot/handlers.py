@@ -6,17 +6,23 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import PurePath
 from typing import Any
 
 from slackbot.codex_route import CodexRouteResolver, resolve_codex_route
 from slackbot.events import top_level_text
-from slackbot.process_liveness import session_is_alive
+from slackbot.process_liveness import ProcessSnapshot, session_is_alive
 from slackbot.registry import Registry
 from slackbot.supervisor import Supervisor
 
 log = logging.getLogger(__name__)
+
+# Agents with no session-end hook. Their recorded pid is the agent process
+# itself, so a vanished pid means the session ended. Claude is not listed: its
+# pid is a short-lived hook parent, and its SessionEnd hook reports the end.
+AGENTS_WITHOUT_END_HOOK = ("codex",)
 
 
 class EventHandlers:
@@ -239,6 +245,21 @@ class EventHandlers:
                 room_id=sess.matrix_room_id,
             )
         self._sup.detach_reader(sid)
+
+    async def end_dead_sessions(self) -> int:
+        """End active sessions of agents without an end hook whose process is
+        gone, so the daemon stops watching their transcripts. Returns how many
+        ended. A later event from such a session marks it active again."""
+        snapshot = ProcessSnapshot()
+        now = time.time()
+        ended = 0
+        for sess in self._reg.list_active_for_agents(AGENTS_WITHOUT_END_HOOK):
+            if snapshot.has_ended(sess.cc_session_id, sess.cc_pid, now - sess.last_event_at):
+                await self._on_end({"session_id": sess.cc_session_id})
+                ended += 1
+        if ended:
+            log.info("ended %d session(s) whose agent process is gone", ended)
+        return ended
 
     async def _on_notification(self, ev: dict[str, Any]) -> None:
         sid = ev["session_id"]

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from slackbot.process_liveness import (
+    ProcessSnapshot,
     _argv_contains,
     _argv_pair_contains,
     session_is_alive,
@@ -77,3 +78,46 @@ def test_session_is_alive_unknown_assumes_alive(
     monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
     # No session_id, no name, no pid — return True to avoid false negatives on legacy rows
     assert session_is_alive(None, None, None) is True
+
+
+DAY = 24 * 3600
+
+
+def _dead_pid() -> int:
+    """A pid that no process uses: pid_max is far below this."""
+    return 2**22 + 12345
+
+
+def test_snapshot_ended_when_recorded_pid_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    snapshot = ProcessSnapshot()
+    assert snapshot.has_ended("sid-1", _dead_pid(), idle_seconds=0) is True
+
+
+def test_snapshot_alive_when_recorded_pid_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    snapshot = ProcessSnapshot()
+    assert snapshot.has_ended("sid-1", os.getpid(), idle_seconds=10 * DAY) is False
+
+
+def test_snapshot_alive_when_resumed_under_a_new_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`codex resume <id>` runs the same session in a new process."""
+    _make_fake_proc(tmp_path, "400", ["codex", "resume", "sid-1"])
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    snapshot = ProcessSnapshot()
+    assert snapshot.has_ended("sid-1", _dead_pid(), idle_seconds=0) is False
+
+
+def test_snapshot_without_pid_ends_only_after_a_quiet_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    snapshot = ProcessSnapshot()
+    assert snapshot.has_ended("sid-1", None, idle_seconds=DAY - 1) is False
+    assert snapshot.has_ended("sid-1", None, idle_seconds=DAY) is True

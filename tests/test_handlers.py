@@ -1,9 +1,11 @@
 import asyncio
+import os
 from dataclasses import dataclass, field
 
 import pytest
 
 from slackbot.codex_route import CodexRoute
+from slackbot.events import top_level_text
 from slackbot.handlers import EventHandlers
 from slackbot.registry import Registry
 from slackbot.supervisor import Supervisor
@@ -529,3 +531,41 @@ async def test_ended_session_drops_its_form(reg: Registry, sup: Supervisor) -> N
 
     assert reg.get_pending_question("s1") is None
     await sup.shutdown()
+
+
+DEAD_PID = 2**22 + 12345
+
+
+@pytest.mark.asyncio
+async def test_end_dead_sessions_ends_codex_sessions_whose_process_is_gone(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    reg.upsert_session("dead", "/x", "main", "1", agent="codex", cc_pid=DEAD_PID)
+    reg.set_name("dead", "old-work")
+    reg.set_matrix_thread_root("dead", "$root")
+    reg.upsert_session("live", "/x", "main", "2", agent="codex", cc_pid=os.getpid())
+    handlers = EventHandlers(reg, sup, shared_matrix)
+
+    assert await handlers.end_dead_sessions() == 1
+
+    dead = reg.get_session("dead")
+    live = reg.get_session("live")
+    assert dead is not None and dead.status == "ended"
+    assert live is not None and live.status == "active"
+    assert shared_matrix.edits == [("$root", top_level_text("old-work", "/x", "ended", "codex"))]
+
+
+@pytest.mark.asyncio
+async def test_end_dead_sessions_leaves_claude_to_its_end_hook(
+    reg: Registry, sup: Supervisor, shared_matrix: FakeMatrixIO, tmp_path, monkeypatch
+) -> None:
+    """Claude's recorded pid is a short-lived hook parent, so a dead pid
+    proves nothing; its SessionEnd hook reports the end instead."""
+    monkeypatch.setattr("slackbot.process_liveness._PROC", tmp_path)
+    reg.upsert_session("c1", "/x", "main", "1", agent="claude", cc_pid=DEAD_PID)
+    handlers = EventHandlers(reg, sup, shared_matrix)
+
+    assert await handlers.end_dead_sessions() == 0
+    c1 = reg.get_session("c1")
+    assert c1 is not None and c1.status == "active"
