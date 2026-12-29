@@ -70,6 +70,20 @@ def test_claude_rename_prompt_does_not_block(tmp_path: Path) -> None:
     assert result.stdout == "{}\n"
 
 
+def test_codex_skill_rename_renames_thread_and_reaches_the_skill(tmp_path: Path) -> None:
+    """`$rn NAME` invokes Codex's rn skill, which only updates the local
+    resume-session registry; the hook must rename the Matrix thread and still
+    let the prompt through so the skill runs."""
+    result, posted = _run_hook(
+        "prompt.sh", {"session_id": "s1", "prompt": "$rn house-application"}, tmp_path, "codex"
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "{}\n"
+    names = [p["name"] for p in posted if p["kind"] == "name"]
+    assert names == ["house-application"]
+
+
 def test_prompt_hook_forwards_transcript_path(tmp_path: Path) -> None:
     """Without transcript_path the daemon cannot tell that a transcript reader
     already mirrors this session, and mirrors the hook text a second time."""

@@ -27,7 +27,14 @@ post() {
 name="$(printf '%s' "$prompt" |
   sed -n -E \
     -e 's@^rn[[:space:]]+([^[:space:]]+)[[:space:]]*$@\1@p' \
-    -e 's@^[/#!](rn|rename|register)[[:space:]]+([^[:space:]]+)[[:space:]]*$@\2@p')"
+    -e 's@^[/#!$](rn|rename|register)[[:space:]]+([^[:space:]]+)[[:space:]]*$@\2@p')"
+# "$rn NAME" invokes Codex's rn skill, which registers the session for resume
+# by name. Let that prompt reach the model so the skill runs; the name event
+# below still renames the Matrix thread.
+skill_invocation=false
+case "$prompt" in
+\$*) skill_invocation=true ;;
+esac
 if [ -n "$name" ]; then
   cc_pid="$PPID"
   name_payload="$(jq -n \
@@ -36,7 +43,7 @@ if [ -n "$name" ]; then
     --argjson cc_pid "$cc_pid" \
     '{v:1,kind:"name",session_id:$sid,agent:$agent,name:$n,cwd:$cwd,
       zellij_session:$zs,zellij_pane_id:$zp,cc_pid:$cc_pid}')"
-  if [ "$agent" = "codex" ] || [ "$agent" = "gemini" ]; then
+  if [ "$skill_invocation" = false ] && { [ "$agent" = "codex" ] || [ "$agent" = "gemini" ]; }; then
     if post "$name_payload"; then
       reason="Renamed Matrix thread to $name"
     else
