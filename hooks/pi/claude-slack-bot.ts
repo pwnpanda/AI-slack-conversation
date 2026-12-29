@@ -7,6 +7,7 @@
  *   input                -> "prompt"; `rn NAME` renames the session instead and
  *                           never reaches the model
  *   session_info_changed -> "name" (`/name X`, or the `rn` above)
+ *   /rename [name]       -> alias for native /name (sets or shows the session name)
  *   message_end          -> "response" for assistant text, "error" for a failed turn
  *   session_shutdown     -> "end" (not on /reload, which keeps the same session)
  *
@@ -61,6 +62,17 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_info_changed", async (event, ctx) => {
     if (event.name) await post("name", ctx, { name: event.name });
+  });
+
+  pi.registerCommand("rename", {
+    description: "Set or show the session name (alias for /name)",
+    handler: async (args, ctx) => {
+      const name = args.trim();
+      if (name) pi.setSessionName(name);
+      if (ctx.hasUI) {
+        ctx.ui.notify(`Session name: ${pi.getSessionName() || "(unnamed)"}`, "info");
+      }
+    },
   });
 
   pi.on("input", async (event, ctx) => {

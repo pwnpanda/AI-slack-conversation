@@ -338,7 +338,7 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   typed into the pane, so it cannot mix with keystrokes in whichever pane has focus
 - pi sessions: the bridge is a pi extension (`hooks/pi/claude-slack-bot.ts`). It sends prompt
   and response text in its events (pi has no transcript the daemon tails), intercepts `rn NAME`
-  in pi's `input` event, renames on pi's `/name`, and reports the session end itself
+  in pi's `input` event, renames on pi's `/name` or `/rename`, and reports the session end itself
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
   `claude --resume <name>` from the home folder
@@ -435,7 +435,7 @@ the last pre-migration commit on `main`.
 
 | Session | Summary | Date |
 |---------|---------|------|
-| `pi-airesume-support` | Verified Pi native resume and integrated it into airesume in /home/robin/git/priv/claude-session-organizer. | 2026-12-29 |
+| `pi-airesume-support` | Integrated Pi native resume into airesume in /home/robin/git/priv/claude-session-organizer and added the /rename alias to the Pi bridge. | 2026-12-29 |
 | `ai-chatbot` | Added the pi coding agent bridge: a pi extension, `/newPi`, and `bin/nvm-run` for nvm CLIs started from the service. | 2026-12-29 |
 | `ai-chatbot` | Deployed the Antigravity (`agy`) bridge on Monster-Desktop and verified it end to end; made each daemon ignore other hosts' rooms so commands no longer run on every host. | 2026-12-29 |
 | `ai-chat` | Fixed `/delete` stalls, renamed threads on Codex `$rn`, ended stale Codex sessions, and added the Antigravity (`agy`) bridge with `/newAgy`. | 2026-12-29 |

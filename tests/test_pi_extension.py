@@ -71,17 +71,25 @@ def _run_pi(port: int, *args: str, cwd: Path) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("rn renamed", "renamed"),
+        ("/rename renamed", "renamed"),
+        ("/rename renamed with spaces", "renamed with spaces"),
+    ],
+)
 def test_rn_renames_without_reaching_the_model(
-    daemon: tuple[int, list[dict]], tmp_path: Path
+    daemon: tuple[int, list[dict]], tmp_path: Path, command: str, name: str
 ) -> None:
     port, received = daemon
 
-    result = _run_pi(port, "--name", "preset", "-p", "rn renamed", cwd=tmp_path)
+    result = _run_pi(port, "--name", "preset", "-p", command, cwd=tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert "Extension error" not in result.stderr
     assert [e["kind"] for e in received] == ["start", "name", "name", "end"]
-    assert [e.get("name") for e in received if e["kind"] == "name"] == ["preset", "renamed"]
+    assert [e.get("name") for e in received if e["kind"] == "name"] == ["preset", name]
     start = received[0]
     assert start["agent"] == "pi"
     assert start["cwd"] == str(tmp_path)
@@ -89,6 +97,19 @@ def test_rn_renames_without_reaching_the_model(
     assert start["zellij_pane_id"] == "42"
     assert isinstance(start["cc_pid"], int)
     assert len({e["session_id"] for e in received}) == 1
+
+
+def test_rename_without_arguments_keeps_the_current_name(
+    daemon: tuple[int, list[dict]], tmp_path: Path
+) -> None:
+    port, received = daemon
+
+    result = _run_pi(port, "--name", "preset", "-p", "/rename", cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "Extension error" not in result.stderr
+    assert [e["kind"] for e in received] == ["start", "name", "end"]
+    assert received[1]["name"] == "preset"
 
 
 def test_pi_runs_normally_when_the_daemon_is_down(tmp_path: Path) -> None:
