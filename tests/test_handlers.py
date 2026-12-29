@@ -649,3 +649,41 @@ async def test_pi_session_mirrors_hook_text_renames_and_ends(
     assert ended is not None and ended.status == "ended"
     assert "(ended)" in shared_matrix.edits[-1][1]
     await sup.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "inherits_thread"),
+    [("claude", True), ("pi", False)],
+)
+async def test_new_session_in_a_dead_sessions_pane(
+    reg: Registry, sup: Supervisor, agent: str, inherits_thread: bool
+) -> None:
+    """Claude loses its /rn name on restart, so a new session in the pane of a
+    dead one takes over its thread. pi keeps its session id when resumed, so a
+    new id is a new conversation and gets its own thread; inheriting folded
+    unrelated pi sessions into one old thread."""
+    matrix = FakeMatrixIO()
+    h = EventHandlers(reg, sup, matrix)
+    await h.handle(_start(sid="old", cwd="/home/robin", pane="31", agent=agent))
+    await h.handle({"kind": "name", "session_id": "old", "name": "Startup"})
+    old = reg.get_session("old")
+    assert old is not None and old.matrix_thread_root is not None
+    reg.refresh_liveness("old", "main", "31", DEAD_PID)
+    matrix.top_level_posts.clear()
+
+    await h.handle(_start(sid="new", cwd="/home/robin", pane="31", agent=agent))
+
+    new = reg.get_session("new")
+    assert new is not None
+    if inherits_thread:
+        assert new.name == "Startup"
+        assert new.matrix_thread_root == old.matrix_thread_root
+        assert matrix.top_level_posts == []
+    else:
+        assert new.name == "pi-robin-new"
+        assert new.matrix_thread_root not in (None, old.matrix_thread_root)
+        assert len(matrix.top_level_posts) == 1
+        kept = reg.get_session("old")
+        assert kept is not None and kept.name == "Startup"
+    await sup.shutdown()
