@@ -69,10 +69,10 @@ LOG_LEVEL=INFO
 # SLACKBOT_NEW_CODEX_PANE_COMMAND=/path/to/codex
 # Optional: override the Antigravity executable for /newAgy (default: agy).
 # SLACKBOT_NEW_AGY_PANE_COMMAND=/path/to/agy
-# pi is a Node CLI under nvm, which the service PATH lacks; bin/nvm-run finds it.
-SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/share/claude-slack-bot/app/bin/nvm-run pi"
-# With pi-box (~/git/priv/pi-box), `pi` is the sandboxed launcher and finds Node itself:
-# SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/bin/pi"
+# pi runs sandboxed through pi-box (~/git/priv/pi-box), whose launcher finds Node itself:
+SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/bin/pi"
+# Without pi-box, pi is a Node CLI under nvm, which the service PATH lacks; bin/nvm-run finds it:
+# SLACKBOT_NEW_PI_PANE_COMMAND="$HOME/.local/share/claude-slack-bot/app/bin/nvm-run pi"
 EOF
 chmod 600 ~/.config/claude-slack-bot/env
 ```
