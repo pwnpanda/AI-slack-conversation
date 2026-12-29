@@ -17,7 +17,7 @@ class ToolCall:
     arguments: str
 
 
-def _error_text(error: object) -> str:
+def _error_text(error: Any) -> str:
     if isinstance(error, dict) and isinstance(error.get("message"), str):
         return error["message"]
     return str(error)
@@ -93,7 +93,7 @@ class StreamAccumulator:
         content = delta.get("content")
         return content if isinstance(content, str) else ""
 
-    def _add_tool_call_deltas(self, deltas: object) -> None:
+    def _add_tool_call_deltas(self, deltas: Any) -> None:
         if not isinstance(deltas, list):
             return
         for delta in deltas:
