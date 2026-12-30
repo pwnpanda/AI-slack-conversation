@@ -14,6 +14,10 @@
  * A sandbox that starts pi in its own pid namespace sets SLACKBOT_AGENT_PID to a
  * process the daemon can see; the daemon uses it to notice that the session ended.
  *
+ * Only interactive sessions (`ctx.mode === "tui"`) are mirrored: Matrix replies
+ * are typed into the pane, so a print (`pi -p`), JSON (subagents) or RPC run
+ * would open a thread nobody can answer.
+ *
  * pi has no transcript the daemon tails, so prompts and responses carry their
  * text. Posts never throw: a stopped daemon must not break the agent.
  */
@@ -24,13 +28,14 @@ const URL = `http://127.0.0.1:${PORT}/event`;
 const AGENT_PID = Number(process.env.SLACKBOT_AGENT_PID) || process.pid;
 const RENAME = /^(?:rn|[/#!$](?:rn|rename|register))\s+(\S+)\s*$/;
 
-type Ctx = { cwd: string; sessionManager: { getSessionId(): string } };
+type Ctx = { cwd: string; mode: string; sessionManager: { getSessionId(): string } };
 
 export default function (pi: ExtensionAPI) {
   // Posts are chained so the daemon sees prompt, response and end in order.
   let queue: Promise<boolean> = Promise.resolve(true);
 
   function post(kind: string, ctx: Ctx, extra: Record<string, unknown> = {}): Promise<boolean> {
+    if (ctx.mode !== "tui") return Promise.resolve(false);
     const event = {
       v: 1,
       kind,

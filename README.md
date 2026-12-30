@@ -342,7 +342,8 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   and response text in its events (pi has no transcript the daemon tails), intercepts `rn NAME`
   in pi's `input` event, renames on pi's `/name` or `/rename`, and reports the session end itself
   (a sandbox with its own pid namespace, such as pi-box, sets `SLACKBOT_AGENT_PID` to a process
-  the daemon can see)
+  the daemon can see). Only interactive pi sessions get a thread: print runs (`pi -p`), JSON
+  runs (subagents) and RPC runs post nothing, since a Matrix reply has no pane to go to
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
   `claude --resume <name>` from the home folder
