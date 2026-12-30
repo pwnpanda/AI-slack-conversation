@@ -53,6 +53,16 @@ def top_level_text(
     return f"⚪ {label}: {name}  ·  {cwd}  (ended)"
 
 
+def moved_top_level_text(name: str, cwd: str, agent: str | None, new_root_link: str) -> str:
+    """Header for a top-level whose session moved to a new thread further down."""
+    return f"⤵ {agent_label(agent)}: {name}  ·  {cwd}  (moved down: {new_root_link})"
+
+
+def event_link(room_id: str, event_id: str) -> str:
+    """matrix.to permalink that clients open at the event, e.g. a thread root."""
+    return f"https://matrix.to/#/{room_id}/{event_id}"
+
+
 def _attach_body(text: str) -> str:
     """Return *text* attached to a prefix line, preserving markdown structure.
 

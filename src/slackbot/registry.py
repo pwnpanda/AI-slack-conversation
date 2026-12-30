@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   zellij_pane_id     TEXT,
   matrix_room_id     TEXT,
   matrix_thread_root TEXT,
+  matrix_thread_posted_at INTEGER,
   cc_pid             INTEGER,
   transcript_path    TEXT,
   pending_notification TEXT,
@@ -113,6 +114,8 @@ class Registry:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
         if "pending_question" not in cols:
             conn.execute("ALTER TABLE sessions ADD COLUMN pending_question TEXT")
+        if "matrix_thread_posted_at" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN matrix_thread_posted_at INTEGER")
 
     def get_meta(self, key: str) -> str | None:
         """Return a daemon-level scalar, or None if it was never written."""
@@ -292,10 +295,36 @@ class Registry:
         )
 
     def set_matrix_thread_root(self, cc_session_id: str, thread_root: str) -> None:
+        """Bind a top-level the bot has just posted, stamping when it was posted."""
         self._c().execute(
-            "UPDATE sessions SET matrix_thread_root = ? WHERE cc_session_id = ?",
-            (thread_root, cc_session_id),
+            "UPDATE sessions SET matrix_thread_root = ?, matrix_thread_posted_at = ? "
+            "WHERE cc_session_id = ?",
+            (thread_root, int(time.time()), cc_session_id),
         )
+
+    def thread_is_buried(self, cc_session_id: str, keep: int) -> bool:
+        """True when at least *keep* other threads in the session's room were
+        started after its own, so its top-level has scrolled out of view.
+
+        Rows bound before the posted-at stamp existed fall back to created_at.
+        """
+        conn = self._c()
+        own = conn.execute(
+            "SELECT matrix_room_id, matrix_thread_root, "
+            "COALESCE(matrix_thread_posted_at, created_at) AS posted "
+            "FROM sessions WHERE cc_session_id = ?",
+            (cc_session_id,),
+        ).fetchone()
+        if own is None or own["matrix_thread_root"] is None:
+            return False
+        newer = conn.execute(
+            "SELECT COUNT(DISTINCT matrix_thread_root) FROM sessions "
+            "WHERE matrix_room_id = ? AND matrix_thread_root IS NOT NULL "
+            "AND matrix_thread_root != ? "
+            "AND COALESCE(matrix_thread_posted_at, created_at) > ?",
+            (own["matrix_room_id"], own["matrix_thread_root"], own["posted"]),
+        ).fetchone()[0]
+        return newer >= keep
 
     def clear_thread_binding(self, cc_session_id: str) -> None:
         """Drop name + thread binding after its thread is deleted, so a later
@@ -499,10 +528,10 @@ class Registry:
         synthetic_sid = f"reserved:{uuid.uuid4()}"
         now = int(time.time())
         self._c().execute(
-            "INSERT INTO sessions(cc_session_id, agent, name, cwd, "
-            "matrix_room_id, matrix_thread_root, created_at, last_event_at, status) "
-            "VALUES (?, 'claude', ?, '(reserved)', ?, ?, ?, ?, 'reserved')",
-            (synthetic_sid, name, room_id, thread_root, now, now),
+            "INSERT INTO sessions(cc_session_id, agent, name, cwd, matrix_room_id, "
+            "matrix_thread_root, matrix_thread_posted_at, created_at, last_event_at, status) "
+            "VALUES (?, 'claude', ?, '(reserved)', ?, ?, ?, ?, ?, 'reserved')",
+            (synthetic_sid, name, room_id, thread_root, now, now, now),
         )
         return synthetic_sid
 
@@ -522,8 +551,9 @@ class Registry:
             ).fetchone()
             current_room = current["matrix_room_id"] if current else None
             prior = conn.execute(
-                "SELECT cc_session_id, matrix_room_id, matrix_thread_root FROM sessions "
-                "WHERE name = ? AND cc_session_id != ?",
+                "SELECT cc_session_id, matrix_room_id, matrix_thread_root, "
+                "COALESCE(matrix_thread_posted_at, created_at) AS posted_at "
+                "FROM sessions WHERE name = ? AND cc_session_id != ?",
                 (name, cc_session_id),
             ).fetchone()
             prior_thread: str | None = None
@@ -541,8 +571,9 @@ class Registry:
             )
             if prior_thread:
                 conn.execute(
-                    "UPDATE sessions SET matrix_thread_root = ? WHERE cc_session_id = ?",
-                    (prior_thread, cc_session_id),
+                    "UPDATE sessions SET matrix_thread_root = ?, matrix_thread_posted_at = ? "
+                    "WHERE cc_session_id = ?",
+                    (prior_thread, prior["posted_at"], cc_session_id),
                 )
             conn.execute("COMMIT")
             return prior_thread

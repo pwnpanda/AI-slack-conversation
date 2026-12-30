@@ -12,7 +12,9 @@ from typing import Any, Protocol
 from slackbot.events import (
     agent_label,
     chunk_for_matrix,
+    event_link,
     format_event,
+    moved_top_level_text,
     top_level_text,
 )
 from slackbot.question_form import (
@@ -39,6 +41,10 @@ _MAX_PENDING_ECHO = 64
 # reverting to the steady-state 🟢. Any new bot post within this window
 # resets the timer.
 _RECENT_MARKER_SECONDS = 60.0
+# A session whose thread has this many newer threads below it in the room
+# continues in a new thread at the bottom on its next prompt, so active chats
+# stay where the room view opens.
+_THREADS_KEPT_IN_VIEW = 5
 
 
 def _echo_key(text: str) -> str:
@@ -148,6 +154,7 @@ class Worker:
             log.debug("worker[%s] echo suppressed: %r", self._sid, text)
             return
         await self._mark_pending_notification_resolved()
+        await self._move_thread_down_if_buried()
         await self._mirror("prompt", {"text": text}, ev.get("uuid"))
 
     async def _on_response(self, ev: dict[str, Any]) -> None:
@@ -262,6 +269,7 @@ class Worker:
         self._remember_echo(text)
         await self._mark_pending_notification_resolved()
         await self._matrix.react(msg_ts, "white_check_mark", room_id=room_id)
+        await self._move_thread_down_if_buried()
 
     async def _answer_form(
         self,
@@ -355,6 +363,44 @@ class Worker:
         if refreshed is not None:
             await self._replay_buffered(refreshed)
         return refreshed
+
+    async def _move_thread_down_if_buried(self) -> None:
+        """Continue the session in a new thread at the bottom of the room when
+        its thread has scrolled out of view.
+
+        Matrix cannot reorder messages, so the old thread stays where it is
+        with its history; both threads link to each other.
+        """
+        sess = self._reg.get_session(self._sid)
+        if sess is None or sess.name is None or sess.matrix_thread_root is None:
+            return
+        if not self._reg.thread_is_buried(self._sid, _THREADS_KEPT_IN_VIEW):
+            return
+        room_id, old_root = sess.matrix_room_id, sess.matrix_thread_root
+        try:
+            new_root = await self._matrix.post_top_level(
+                top_level_text(sess.name, sess.cwd, sess.status, sess.agent), room_id=room_id
+            )
+            self._reg.set_matrix_thread_root(self._sid, new_root)
+            self._fresh = False  # the 🆕 marker was on the old top-level
+            old_link = event_link(room_id or "", old_root)
+            new_link = event_link(room_id or "", new_root)
+            await self._matrix.post_in_thread(
+                new_root, f"⤴ continued from {old_link}", room_id=room_id
+            )
+            await self._matrix.post_in_thread(
+                old_root, f"⤵ continues further down: {new_link}", room_id=room_id
+            )
+            await self._matrix.edit_top_level(
+                old_root,
+                moved_top_level_text(sess.name, sess.cwd, sess.agent, new_link),
+                room_id=room_id,
+            )
+        except Exception:
+            # The prompt must still be mirrored, into whichever thread is bound.
+            log.exception("worker[%s] failed to move thread %s down", self._sid, old_root)
+            return
+        log.info("worker[%s] moved thread %s down to %s", self._sid, old_root, new_root)
 
     async def _replay_buffered(self, sess: Any) -> None:
         """Post everything buffered while the session had no thread, oldest

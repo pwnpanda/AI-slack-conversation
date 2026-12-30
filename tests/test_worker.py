@@ -710,3 +710,128 @@ async def test_permission_notice_for_question_form_is_not_posted(tmp_db_path: st
         _FORM
     )
     reg.close()
+
+
+def _bind_at(reg, monkeypatch, sid: str, root: str, when: float, room: str = "!claude:server"):
+    """Register a named session whose thread root was posted at *when*."""
+    monkeypatch.setattr("slackbot.registry.time.time", lambda: when)
+    reg.upsert_session(sid, "/x", "main", "13", matrix_room_id=room)
+    reg.set_name(sid, sid)
+    reg.set_matrix_thread_root(sid, root)
+    monkeypatch.undo()
+
+
+def _buried_session(reg, monkeypatch, newer: int, newer_room: str = "!claude:server") -> None:
+    _bind_at(reg, monkeypatch, "s1", "$OLD:server", 1000)
+    for i in range(newer):
+        _bind_at(reg, monkeypatch, f"other{i}", f"$NEW{i}:server", 2000 + i, room=newer_room)
+
+
+@pytest.mark.asyncio
+async def test_prompt_in_buried_thread_continues_at_the_bottom(
+    tmp_db_path: str, monkeypatch
+) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _buried_session(reg, monkeypatch, newer=5)
+    matrix = FakeMatrixIO()
+    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
+    await worker.start()
+
+    await worker.enqueue({"kind": "prompt", "text": "next step"})
+    await worker.stop()
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    new_root = sess.matrix_thread_root
+    assert new_root not in (None, "$OLD:server")
+    assert matrix.top_level_posts == ["🟢 Claude: s1  ·  /x"]
+    link = "https://matrix.to/#/!claude:server/"
+    assert (new_root, f"⤴ continued from {link}$OLD:server") in matrix.posts
+    assert ("$OLD:server", f"⤵ continues further down: {link}{new_root}") in matrix.posts
+    assert ("$OLD:server", f"⤵ Claude: s1  ·  /x  (moved down: {link}{new_root})") in matrix.edits
+    assert (new_root, "[Claude] 👤 next step") in matrix.posts
+    assert not reg.thread_is_buried("s1", 5)
+    reg.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newer", "newer_room"),
+    [(4, "!claude:server"), (5, "!elsewhere:server")],
+)
+async def test_thread_in_view_stays_put(
+    tmp_db_path: str, monkeypatch, newer: int, newer_room: str
+) -> None:
+    """Fewer than five newer threads, or newer threads in another room, leave it."""
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _buried_session(reg, monkeypatch, newer=newer, newer_room=newer_room)
+    matrix = FakeMatrixIO()
+    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
+    await worker.start()
+
+    await worker.enqueue({"kind": "prompt", "text": "next step"})
+    await worker.stop()
+
+    assert matrix.top_level_posts == []
+    assert matrix.posts == [("$OLD:server", "[Claude] 👤 next step")]
+    reg.close()
+
+
+@pytest.mark.asyncio
+async def test_matrix_reply_in_buried_thread_moves_it_down(tmp_db_path: str, monkeypatch) -> None:
+    """The reply lands in the old thread; the answer and the echo follow the move."""
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _buried_session(reg, monkeypatch, newer=5)
+    matrix = FakeMatrixIO()
+    actuator = FakeActuator()
+    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=actuator)
+    await worker.start()
+
+    await worker.enqueue({"kind": "matrix_reply", "text": "go on", "msg_ts": "$reply"})
+    await worker.enqueue({"kind": "prompt", "text": "go on"})
+    await worker.enqueue({"kind": "response", "uuid": "a1", "text": "done"})
+    await worker.stop()
+
+    sess = reg.get_session("s1")
+    assert sess is not None
+    assert actuator.deliveries == [("main", "13", "go on")]
+    assert ("$reply", "white_check_mark") in matrix.reacts
+    assert len(matrix.top_level_posts) == 1
+    assert (sess.matrix_thread_root, "[Claude] 🤖 done") in matrix.posts
+    assert not any(text.endswith("go on") for _, text in matrix.posts)
+    reg.close()
+
+
+@dataclass
+class FailingTopLevelMatrixIO(FakeMatrixIO):
+    async def post_top_level(self, text, room_id=None, as_user=False):
+        raise RuntimeError("homeserver down")
+
+
+@pytest.mark.asyncio
+async def test_prompt_still_mirrored_when_moving_fails(tmp_db_path: str, monkeypatch) -> None:
+    from slackbot.registry import Registry
+
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _buried_session(reg, monkeypatch, newer=5)
+    matrix = FailingTopLevelMatrixIO()
+    worker = Worker(sid="s1", reg=reg, matrix=matrix, actuator=FakeActuator())
+    await worker.start()
+
+    await worker.enqueue({"kind": "prompt", "text": "next step"})
+    await worker.stop()
+
+    assert matrix.posts == [("$OLD:server", "[Claude] 👤 next step")]
+    sess = reg.get_session("s1")
+    assert sess is not None and sess.matrix_thread_root == "$OLD:server"
+    reg.close()

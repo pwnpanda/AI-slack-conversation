@@ -317,6 +317,12 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   so without this a `/new` typed in one host's room would spawn a pane on every host.
 - Top-level session labels read `Provider: topic · cwd`, e.g.
   `🟢 Claude: ftp · /home/robin/git/priv/ftp`
+- **Active chats stay at the bottom.** Matrix cannot reorder messages, so when a session
+  gets a new prompt (typed in the pane or replied from Matrix) and five or more newer
+  threads have started below its own in the room, it continues in a new thread at the
+  bottom. The new thread opens with `⤴ continued from <link>`; the old one keeps its
+  history, ends with `⤵ continues further down: <link>`, and its top-level reads
+  `⤵ Provider: topic · cwd (moved down: <link>)`
 - **Thread deletion.** React 🗑️ on a thread's top-level message, or reply `/del`
   (or `/delete`) inside the thread. Both redact the root and every descendant
   (replies, edits, reactions) server-side for all clients, and clear the
@@ -435,6 +441,7 @@ detects a legacy DB and drops it, logging a warning — old Slack thread
 IDs would be meaningless under Matrix anyway. There is no two-way
 backwards-compat shim; if you ever need the Slack version back, check out
 the last pre-migration commit on `main`.
+| `ai-chatbot` | Made a session whose thread has scrolled out of view continue in a new thread at the bottom of the room on its next prompt, and deleted 38 old test and agent-started threads. | 2026-12-30 |
 
 ## Claude Sessions
 

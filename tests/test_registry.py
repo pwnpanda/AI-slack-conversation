@@ -450,3 +450,57 @@ def test_find_recoverable_session_ignores_predecessor_idle_past_window(
     _named_predecessor(reg, "stale", idle_seconds=RECOVERY_WINDOW_SECONDS + 60)
     assert _find_in_pane_21(reg) is None
     reg.close()
+
+
+def _bind(reg: Registry, monkeypatch, sid: str, root: str, when: float, name: str | None = None):
+    monkeypatch.setattr("slackbot.registry.time.time", lambda: when)
+    reg.upsert_session(sid, "/x", "main", "1", matrix_room_id="!room")
+    reg.set_name(sid, name or sid)
+    reg.set_matrix_thread_root(sid, root)
+    monkeypatch.undo()
+
+
+def test_thread_is_buried_counts_distinct_newer_threads(tmp_db_path: str, monkeypatch) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bind(reg, monkeypatch, "own", "$own", 1000)
+    _bind(reg, monkeypatch, "a", "$a", 2000)
+    _bind(reg, monkeypatch, "b", "$b", 2001)
+    # A session that shares a thread with "a" adds no new thread to the room.
+    _bind(reg, monkeypatch, "a2", "$a", 2000)
+
+    assert reg.thread_is_buried("own", 2)
+    assert not reg.thread_is_buried("own", 3)
+    assert not reg.thread_is_buried("b", 1)
+    assert not reg.thread_is_buried("missing", 1)
+    reg.close()
+
+
+def test_threads_bound_before_the_stamp_use_created_at(tmp_db_path: str, monkeypatch) -> None:
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bind(reg, monkeypatch, "own", "$own", 1000)
+    _bind(reg, monkeypatch, "legacy", "$legacy", 500)
+    with sqlite3.connect(tmp_db_path) as conn:
+        conn.execute(
+            "UPDATE sessions SET matrix_thread_posted_at = NULL, created_at = 3000 "
+            "WHERE cc_session_id = 'legacy'"
+        )
+
+    assert reg.thread_is_buried("own", 1)
+    reg.close()
+
+
+def test_claimed_thread_keeps_its_place_in_the_room(tmp_db_path: str, monkeypatch) -> None:
+    """A resumed session takes over its old thread, which is still where it was."""
+    reg = Registry(tmp_db_path)
+    reg.open()
+    _bind(reg, monkeypatch, "old", "$old", 1000, name="proj")
+    _bind(reg, monkeypatch, "other", "$other", 2000)
+    monkeypatch.setattr("slackbot.registry.time.time", lambda: 3000)
+    reg.upsert_session("new", "/x", "main", "1", matrix_room_id="!room")
+    monkeypatch.undo()
+
+    assert reg.claim_name("new", "proj") == "$old"
+    assert reg.thread_is_buried("new", 1)
+    reg.close()
