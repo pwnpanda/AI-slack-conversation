@@ -441,7 +441,6 @@ detects a legacy DB and drops it, logging a warning — old Slack thread
 IDs would be meaningless under Matrix anyway. There is no two-way
 backwards-compat shim; if you ever need the Slack version back, check out
 the last pre-migration commit on `main`.
-| `ai-chatbot` | Made a session whose thread has scrolled out of view continue in a new thread at the bottom of the room on its next prompt, and deleted 38 old test and agent-started threads. | 2026-12-30 |
 
 ## Claude Sessions
 
@@ -449,6 +448,7 @@ the last pre-migration commit on `main`.
 |---------|---------|------|
 | `pi-local-qwen` | Made the pi bridge work from the pi-box sandbox: `SLACKBOT_AGENT_PID` for the session's process, and `/newPi` starts the sandboxed `pi`. | 2026-12-29 |
 | `pi-airesume-support` | Integrated Pi native resume into airesume in /home/robin/git/priv/claude-session-organizer and added the /rename alias to the Pi bridge. | 2026-12-29 |
+| `ai-chatbot` | Made a session whose thread has scrolled out of view continue in a new thread at the bottom of the room on its next prompt, and deleted 38 old test and agent-started threads. | 2026-12-30 |
 | `ai-chatbot` | Limited pane recovery to Claude, so a new Codex, Gemini, agy or pi session in a reused pane gets its own thread instead of an old one; `rn` in a fresh pi session now shows a new thread. | 2026-12-29 |
 | `ai-chatbot` | Added the pi coding agent bridge: a pi extension, `/newPi`, and `bin/nvm-run` for nvm CLIs started from the service. | 2026-12-29 |
 | `ai-chatbot` | Deployed the Antigravity (`agy`) bridge on Monster-Desktop and verified it end to end; made each daemon ignore other hosts' rooms so commands no longer run on every host. | 2026-12-29 |
