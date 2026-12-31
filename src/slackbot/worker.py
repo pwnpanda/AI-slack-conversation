@@ -168,6 +168,9 @@ class Worker:
             data["tool_summary"] = tool_summary
         await self._mirror("response", data, uuid)
 
+    async def _on_thinking(self, ev: dict[str, Any]) -> None:
+        await self._mirror("thinking", {"text": ev.get("text", "")}, uuid=None)
+
     async def _on_notification(self, ev: dict[str, Any]) -> None:
         # The question hook already posted this form with answering
         # instructions; a permission notice for it would only mislead.

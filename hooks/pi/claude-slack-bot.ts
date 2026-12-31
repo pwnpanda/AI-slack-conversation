@@ -8,7 +8,8 @@
  *                           never reaches the model
  *   session_info_changed -> "name" (`/name X`, or the `rn` above)
  *   /rename [name]       -> alias for native /name (sets or shows the session name)
- *   message_end          -> "response" for assistant text, "error" for a failed turn
+ *   message_end          -> "thinking" for the model's reasoning (skipping redacted parts),
+ *                           "response" for assistant text, "error" for a failed turn
  *   session_shutdown     -> "end" (not on /reload, which keeps the same session)
  *
  * A sandbox that starts pi in its own pid namespace sets SLACKBOT_AGENT_PID to a
@@ -99,6 +100,11 @@ export default function (pi: ExtensionAPI) {
   pi.on("message_end", async (event, ctx) => {
     const message = event.message;
     if (message.role !== "assistant") return;
+    const thinking = message.content
+      .flatMap((part) => (part.type === "thinking" && !part.redacted ? [part.thinking] : []))
+      .join("\n\n")
+      .trim();
+    if (thinking) void post("thinking", ctx, { text: thinking });
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)

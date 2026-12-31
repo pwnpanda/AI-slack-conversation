@@ -351,7 +351,8 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   and response text in its events (pi has no transcript the daemon tails), intercepts `rn NAME`
   in pi's `input` event, renames on pi's `/name` or `/rename`, and reports the session end itself
   (a sandbox with its own pid namespace, such as pi-box, sets `SLACKBOT_AGENT_PID` to a process
-  the daemon can see). Only interactive pi sessions get a thread: print runs (`pi -p`), JSON
+  the daemon can see). The model's thinking is posted as a quoted `[Pi] 💭` message before
+  each reply (redacted thinking is skipped). Only interactive pi sessions get a thread: print runs (`pi -p`), JSON
   runs (subagents) and RPC runs post nothing, since a Matrix reply has no pane to go to
 - `/resume <name>` reopens a Claude session the registry knows by session id, in that
   session's own folder, so its Matrix thread re-binds; unknown names fall back to
@@ -451,6 +452,7 @@ the last pre-migration commit on `main`.
 |---------|---------|------|
 | `pi-local-qwen` | Made the pi bridge work from the pi-box sandbox: `SLACKBOT_AGENT_PID` for the session's process, and `/newPi` starts the sandboxed `pi`. | 2026-12-29 |
 | `pi-airesume-support` | Integrated Pi native resume into airesume in /home/robin/git/priv/claude-session-organizer and added the /rename alias to the Pi bridge. | 2026-12-29 |
+| `ai-chatbot` | Mirrored Pi's thinking into Matrix as quoted 💭 messages before each reply. | 2026-12-31 |
 | `ai-chatbot` | Switched Matrix rendering to markdown-it-py so tables and lists that follow a text line directly (as Pi writes them) render instead of showing as plain text. | 2026-12-31 |
 | `ai-chatbot` | Made a session whose thread has scrolled out of view continue in a new thread at the bottom of the room on its next prompt, and deleted 38 old test and agent-started threads. | 2026-12-30 |
 | `ai-chatbot` | Limited pane recovery to Claude, so a new Codex, Gemini, agy or pi session in a reused pane gets its own thread instead of an old one; `rn` in a fresh pi session now shows a new thread. | 2026-12-29 |

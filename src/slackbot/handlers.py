@@ -308,6 +308,9 @@ class EventHandlers:
     async def _on_response(self, ev: dict[str, Any]) -> None:
         await self._mirror_hook_text(ev, "response")
 
+    async def _on_thinking(self, ev: dict[str, Any]) -> None:
+        await self._mirror_hook_text(ev, "thinking")
+
     async def _mirror_hook_text(self, ev: dict[str, Any], kind: str) -> None:
         """Mirror text carried by the hook itself, for agents with no transcript.
 
@@ -322,7 +325,9 @@ class EventHandlers:
         # A submitted prompt or a finished turn means no question form is open
         # any more, e.g. it was dismissed in the pane without PostToolUse firing.
         # A stale form would make later replies drive keys instead of typing.
-        self._reg.clear_pending_question(sid)
+        # Thinking happens mid-turn, so it says nothing about the form.
+        if kind != "thinking":
+            self._reg.clear_pending_question(sid)
         sess = self._reg.get_session(sid)
         text = str(ev.get("text", ""))
         if sess is None or not text:

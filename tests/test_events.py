@@ -164,3 +164,12 @@ def test_chunk_for_matrix_hard_slices_when_line_too_long() -> None:
     assert len(chunks) >= 2
     # First chunk fits under the limit; total y count preserved.
     assert sum(c.count("y") for c in chunks) == 100_000
+
+
+def test_format_thinking_quotes_every_line_in_its_own_block() -> None:
+    out = format_event("thinking", {"text": "first idea\n\nsecond idea", "agent": "pi"})
+    assert out == "[Pi] 💭\n\n> first idea\n>\n> second idea"
+
+
+def test_format_thinking_single_line_is_still_a_quote_block() -> None:
+    assert format_event("thinking", {"text": "hmm", "agent": "pi"}) == "[Pi] 💭\n\n> hmm"

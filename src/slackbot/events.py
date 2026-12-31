@@ -77,6 +77,11 @@ def _attach_body(text: str) -> str:
     return f" {text}"
 
 
+def _quote(text: str) -> str:
+    """Markdown blockquote of *text*, so reasoning reads apart from the answer."""
+    return "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
+
+
 def format_event(kind: str, data: dict[str, Any]) -> str:
     prefix = f"[{agent_label(str(data.get('agent', 'claude')))}] "
     if kind == "prompt":
@@ -104,6 +109,9 @@ def format_event(kind: str, data: dict[str, Any]) -> str:
         if ctx:
             parts.append(f"```\n{ctx}\n```")
         return "\n".join(parts)
+    if kind == "thinking":
+        # Always its own block: a quote marker inline after the emoji is literal text.
+        return f"{prefix}💭\n\n{_quote(str(data.get('text', '')))}"
     if kind == "error":
         return f"{prefix}❌ {data.get('text', '')}"
     return f"{prefix}[{kind}] {data!r}"

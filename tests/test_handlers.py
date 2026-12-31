@@ -513,6 +513,17 @@ async def test_finished_turn_clears_a_stale_form(reg: Registry, sup: Supervisor)
 
 
 @pytest.mark.asyncio
+async def test_thinking_mid_turn_keeps_the_open_form(reg: Registry, sup: Supervisor) -> None:
+    h = EventHandlers(reg, sup, FakeMatrixIO())
+    await h.handle(_start())
+    reg.set_pending_question("s1", _QUESTIONS)
+    await h.handle({"kind": "thinking", "session_id": "s1", "text": "pondering"})
+
+    assert reg.get_pending_question("s1") is not None
+    await sup.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_restarted_session_drops_the_old_form(reg: Registry, sup: Supervisor) -> None:
     h = EventHandlers(reg, sup, FakeMatrixIO())
     await h.handle(_start())
@@ -633,11 +644,15 @@ async def test_pi_session_mirrors_hook_text_renames_and_ends(
     assert shared_matrix.top_level_posts[0].startswith("🟢 Pi: pi-proj-")
 
     await h.handle({"kind": "prompt", "session_id": "pi-1", "text": "hi"})
+    await h.handle({"kind": "thinking", "session_id": "pi-1", "text": "they greet me"})
     await h.handle({"kind": "response", "session_id": "pi-1", "text": "hello back"})
     await asyncio.sleep(0.05)
     root = sess.matrix_thread_root
-    assert (root, "[Pi] 👤 hi") in shared_matrix.thread_posts
-    assert (root, "[Pi] 🤖 hello back") in shared_matrix.thread_posts
+    assert [text for r, text in shared_matrix.thread_posts if r == root] == [
+        "[Pi] 👤 hi",
+        "[Pi] 💭\n\n> they greet me",
+        "[Pi] 🤖 hello back",
+    ]
 
     await h.handle({"kind": "name", "session_id": "pi-1", "name": "audit"})
     renamed = reg.get_session("pi-1")

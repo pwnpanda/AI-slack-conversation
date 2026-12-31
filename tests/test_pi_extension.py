@@ -245,3 +245,80 @@ def test_pi_runs_normally_when_the_daemon_is_down(tmp_path: Path) -> None:
     # A failed post that escaped would also leave the ordered post chain
     # rejected, dropping every later event once the daemon is back.
     assert not _extension_failed(tui.screen.decode(errors="replace"))
+
+
+# Streams one assistant turn the way llama-server sends a reasoning model's
+# output: reasoning in `reasoning_content`, then the answer in `content`.
+_COMPLETION_CHUNKS = [
+    {"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "They greet"}}]},
+    {"choices": [{"index": 0, "delta": {"reasoning_content": " me.\n\nGreet back."}}]},
+    {"choices": [{"index": 0, "delta": {"content": "Hi there!"}}]},
+    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+]
+
+_FAKE_PROVIDER = """
+export default function (pi) {
+  pi.registerProvider("fake", {
+    name: "Fake reasoning model",
+    baseUrl: process.env.FAKE_LLM_URL,
+    apiKey: "none",
+    api: "openai-completions",
+    models: [{
+      id: "thinker", name: "Thinker", reasoning: true, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 8192, maxTokens: 1024,
+    }],
+  });
+}
+"""
+
+
+@pytest.fixture
+def fake_llm() -> Iterator[str]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for chunk in _COMPLETION_CHUNKS:
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/v1"
+    server.shutdown()
+
+
+def test_model_reasoning_is_sent_as_thinking(
+    daemon: tuple[int, list[dict]], fake_llm: str, tmp_path: Path
+) -> None:
+    port, received = daemon
+    provider = tmp_path / "fake-provider.js"
+    provider.write_text(_FAKE_PROVIDER)
+    project = tmp_path / "project"
+    project.mkdir()
+    tui = PiTui(
+        port,
+        "-e",
+        str(provider),
+        "--model",
+        "fake/thinker",
+        cwd=project,
+        extra_env={"FAKE_LLM_URL": fake_llm},
+    )
+    tui.wait(lambda: any(e["kind"] == "start" for e in received))
+    time.sleep(1)
+
+    tui.type_line("hello")
+    tui.wait(lambda: any(e["kind"] == "response" for e in received))
+    code = tui.quit()
+
+    screen = tui.screen.decode(errors="replace")
+    assert code == 0, screen
+    turn = [(e["kind"], e.get("text")) for e in received if e["kind"] in ("thinking", "response")]
+    assert turn == [("thinking", "They greet me.\n\nGreet back."), ("response", "Hi there!")]
