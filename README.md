@@ -323,6 +323,9 @@ just re-point the symlink and `systemctl --user restart claude-slack-bot`.
   bottom. The new thread opens with `⤴ continued from <link>`; the old one keeps its
   history, ends with `⤵ continues further down: <link>`, and its top-level reads
   `⤵ Provider: topic · cwd (moved down: <link>)`
+- Messages render as GitHub-style markdown (`markdown-it-py`): tables, lists, code blocks and
+  strikethrough, also when a table or list follows a text line directly, as agents write them.
+  Raw HTML in agent text shows as text
 - **Thread deletion.** React 🗑️ on a thread's top-level message, or reply `/del`
   (or `/delete`) inside the thread. Both redact the root and every descendant
   (replies, edits, reactions) server-side for all clients, and clear the
@@ -448,6 +451,7 @@ the last pre-migration commit on `main`.
 |---------|---------|------|
 | `pi-local-qwen` | Made the pi bridge work from the pi-box sandbox: `SLACKBOT_AGENT_PID` for the session's process, and `/newPi` starts the sandboxed `pi`. | 2026-12-29 |
 | `pi-airesume-support` | Integrated Pi native resume into airesume in /home/robin/git/priv/claude-session-organizer and added the /rename alias to the Pi bridge. | 2026-12-29 |
+| `ai-chatbot` | Switched Matrix rendering to markdown-it-py so tables and lists that follow a text line directly (as Pi writes them) render instead of showing as plain text. | 2026-12-31 |
 | `ai-chatbot` | Made a session whose thread has scrolled out of view continue in a new thread at the bottom of the room on its next prompt, and deleted 38 old test and agent-started threads. | 2026-12-30 |
 | `ai-chatbot` | Limited pane recovery to Claude, so a new Codex, Gemini, agy or pi session in a reused pane gets its own thread instead of an old one; `rn` in a fresh pi session now shows a new thread. | 2026-12-29 |
 | `ai-chatbot` | Added the pi coding agent bridge: a pi extension, `/newPi`, and `bin/nvm-run` for nvm CLIs started from the service. | 2026-12-29 |

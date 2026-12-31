@@ -341,3 +341,37 @@ async def test_redact_raises_on_error_response() -> None:
     io = MatrixIO(client, room_id="!r:server")
     with pytest.raises(RuntimeError, match="M_LIMIT_EXCEEDED"):
         await io.redact("!r:server", "$e")
+
+
+@pytest.mark.asyncio
+async def test_table_right_after_a_text_line_renders_as_table() -> None:
+    """Agents put a table straight under its caption, without a blank line."""
+    fake = FakeMatrixClient()
+    io = MatrixIO(fake, room_id="!default:server")
+    await io.post_in_thread(
+        "$root:server",
+        "[Pi] 🤖\n\nThresholds (my call):\n| Metric | Alert |\n|---|---|\n| CO2 | >1000 ppm |\n",
+    )
+    html = fake.sent[0]["content"]["formatted_body"]
+    assert "<table>" in html
+    assert "<td>CO2</td>" in html and "<td>&gt;1000 ppm</td>" in html
+
+
+@pytest.mark.asyncio
+async def test_list_right_after_a_text_line_renders_as_list() -> None:
+    fake = FakeMatrixClient()
+    io = MatrixIO(fake, room_id="!default:server")
+    await io.post_in_thread("$root:server", "Watching:\n- **Living Room**: CO2\n- **Gym**: PM2.5")
+    html = fake.sent[0]["content"]["formatted_body"]
+    assert "<ul>" in html
+    assert "<li><strong>Living Room</strong>: CO2</li>" in html
+
+
+@pytest.mark.asyncio
+async def test_raw_html_in_agent_text_stays_visible() -> None:
+    fake = FakeMatrixClient()
+    io = MatrixIO(fake, room_id="!default:server")
+    await io.post_in_thread("$root:server", "wrap it in <details> and add <!-- note -->")
+    html = fake.sent[0]["content"]["formatted_body"]
+    assert "&lt;details&gt;" in html
+    assert "&lt;!-- note --&gt;" in html

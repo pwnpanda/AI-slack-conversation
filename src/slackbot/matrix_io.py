@@ -12,7 +12,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-import markdown
+from markdown_it import MarkdownIt
 from nio import ErrorResponse
 
 log = logging.getLogger(__name__)
@@ -25,17 +25,20 @@ _RELATIONS_REQUEST_TIMEOUT_SECONDS = 30
 _BRIDGED_USER_POST_KEY = "com.robinlunde.claude_slack_bot.self_post"
 
 
-def _render_html(body: str) -> str:
-    """CommonMark-ish render of *body* for Matrix's formatted_body field.
+# CommonMark plus GitHub tables and strikethrough: the markdown agents write
+# and Element renders. Unlike Python-Markdown, a table or list may follow a
+# text line directly ("Thresholds:\n| a | b |"), which is how agents write
+# them. `breaks` keeps single newlines as line breaks, so bot text need not
+# double every newline. Raw HTML stays literal text: agent output that
+# mentions `<details>` or `<!--` must show, not vanish into markup.
+_MARKDOWN = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable(
+    ["table", "strikethrough"]
+)
 
-    `fenced_code` keeps triple-backtick blocks intact (CC output is often
-    multi-line code/JSON we wrap in ``` already). `nl2br` converts single
-    newlines into <br> so we don't have to double-newline every line in
-    the bot's source text. `tables` parses GitHub-style pipe tables that
-    CC frequently produces in responses. `sane_lists` recognises lists
-    that begin immediately after a paragraph without a blank line.
-    """
-    return markdown.markdown(body, extensions=["fenced_code", "nl2br", "tables", "sane_lists"])
+
+def _render_html(body: str) -> str:
+    """Render *body* as HTML for Matrix's formatted_body field."""
+    return _MARKDOWN.render(body)
 
 
 def _text_content(body: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
